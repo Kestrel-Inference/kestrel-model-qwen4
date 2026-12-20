@@ -1,0 +1,25 @@
+{
+  "name": "kestrel-model-qwen4",
+  "packageVersion": "1.0.0",
+  "abiMajor": 1,
+  "abiMinor": 0,
+  "modelFamily": "qwen4_moe",
+  "architecture": "qwen4exp",
+  "capabilities": [
+    "quantized_weights",
+    "qsa",
+    "drafter_dflash2",
+    "tokenizer",
+    "chat",
+    "tools",
+    "reasoning",
+    "vision"
+  ],
+  "library": {
+    "windowsX64": "kestrel_model_qwen4.dll",
+    "linuxX64": "libkestrel_model_qwen4.so",
+    "linuxArm64": "libkestrel_model_qwen4.so",
+    "macosArm64": "libkestrel_model_qwen4.dylib"
+  },
+  "runtimeDependencies": []
+}
