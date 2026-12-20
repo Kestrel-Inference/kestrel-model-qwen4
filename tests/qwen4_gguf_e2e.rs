@@ -248,7 +248,10 @@ fn prefill(ctx: &Context, stream: &Stream, model: &mut Qwen4Model, prompt_ids: &
     read_logits(ctx, stream, &output)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn greedy_decode(
     ctx: &Context,
     stream: &Stream,
@@ -423,7 +426,10 @@ fn check_raw_prompt(
     (raw_argmax, raw_argmax_logit)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn check_chat_prompt(
     ctx: &Context,
     stream: &Stream,

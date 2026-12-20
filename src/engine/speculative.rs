@@ -19,7 +19,10 @@ use kestrel_engine::spec_sampling::{
 use kestrel_engine::thinking::ThinkingState;
 use kestrel_engine::types::{EngineError, FinishReason, SpecDecodeStats};
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn record_emitted<F>(
     sequence: &mut ActiveSequence,
     request_index: usize,
@@ -186,7 +189,10 @@ struct SpecRunner<'a> {
 }
 
 impl SpecRunner<'_> {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn forward_sequence(
         &mut self,
         sequence: &mut ActiveSequence,
@@ -233,7 +239,10 @@ impl SpecRunner<'_> {
         Ok(output)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn sample_target(
         &mut self,
         sequence: &ActiveSequence,
@@ -269,7 +278,10 @@ impl SpecRunner<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn verify_exact(
         &self,
         sequence: &ActiveSequence,

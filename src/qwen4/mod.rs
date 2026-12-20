@@ -53,6 +53,7 @@ pub use kestrel_dflash2::DraftBlockProposal;
 pub use kestrel_dflash2::DraftConfig as DFlash2Config;
 pub use kestrel_models::ModelError;
 pub use kv_tier::{KvTierStats, Qwen4KvQuant, Qwen4KvTierConfig};
+pub(crate) use kv_tier::{backing_pages, tier_workspace_bytes};
 pub use model::{
     Qwen4ForwardExtras, Qwen4ForwardInput, Qwen4ForwardOutput, Qwen4LastLogits, Qwen4MediaScatter,
     Qwen4Model, Qwen4MropeInput,
@@ -64,8 +65,11 @@ pub use ngram::{
     NgramConfig, NgramHeadLayout, build_layer_multipliers, compute_head_layout,
     find_nth_prime_after, is_prime, shift_right_ignore_eos, splitmix64,
 };
+pub(crate) use offload::backing_sizes;
+pub(crate) use offload::has_nvfp4_routed_experts;
 pub use offload::{ExpertOffloadStats, Qwen4OffloadConfig};
 pub use options::{Qwen4LoadOptions, Qwen4WeightQuant};
+pub(crate) use planning::estimate_residency;
 pub use planning::{
     Qwen4DeviceEstimate, Qwen4WeightBreakdown, estimate_dflash2_state_bytes,
     estimate_dflash2_state_slot_bytes, estimate_dflash2_weight_bytes,

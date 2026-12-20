@@ -4,7 +4,10 @@
 
 mod reference;
 
-#[allow(unused_imports)]
+#[allow(
+    unused_imports,
+    reason = "Integration tests consume different fixture exports"
+)]
 pub use reference::naive_vision_forward;
 
 use std::fs;

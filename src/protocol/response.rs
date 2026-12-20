@@ -14,6 +14,7 @@ use std::sync::OnceLock;
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 
+#[cfg(test)]
 use kestrel_chat::chat::{ToolCall, ToolCallFunction};
 use kestrel_chat::error::ChatError;
 use kestrel_chat::py_json;
@@ -32,11 +33,19 @@ const PARAMETER_PATTERN: &str = concat!(
 );
 const OPEN_TAG_PREFIX_MAX: usize = 10;
 
+#[allow(
+    clippy::expect_used,
+    reason = "A malformed static parser pattern is a build-time defect covered by parser tests"
+)]
 fn call_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| Regex::new(CALL_PATTERN).expect("Qwen4 tool-call regex must compile"))
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "A malformed static parser pattern is a build-time defect covered by parser tests"
+)]
 fn parameter_regex() -> &'static Regex {
     static REGEX: OnceLock<Regex> = OnceLock::new();
     REGEX.get_or_init(|| Regex::new(PARAMETER_PATTERN).expect("Qwen4 parameter regex must compile"))
@@ -53,7 +62,7 @@ impl ParsedToolCall {
         py_json::dumps_pairs(&self.arguments)
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub(crate) fn into_openai_call(self, index: usize) -> ToolCall {
         let arguments = self.arguments_json();
         ToolCall {
@@ -83,7 +92,7 @@ pub(crate) struct DetectedCalls {
     pub(crate) calls: Vec<ParsedToolCall>,
 }
 
-#[allow(dead_code)]
+#[cfg(test)]
 pub(crate) fn detect_and_parse(text: &str, tools: &[Value]) -> Result<DetectedCalls, ChatError> {
     let Some(open_pos) = text.find(TOOL_CALL_OPEN) else {
         return Ok(DetectedCalls {

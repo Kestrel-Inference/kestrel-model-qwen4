@@ -94,7 +94,10 @@ pub(super) fn prefix_blocks_hash(
     Ok(*last_hash)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn snapshot_sequence_boundary(
     context: &Context,
     stream: &Stream,

@@ -1,21 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Host-side tiered quantized routed-expert offload for Qwen4-MoE.
-//!
-//! When enabled, routed expert matrices are stored once during loading into a
-//! host store (memory-backed or a page-aligned pack file) and are not prepared
-//! on the device. GGUF quantized expert tensors keep their native raw blocks;
-//! other sources use canonical W4/W8 bytes. A bounded device `ExpertPool`
-//! caches frequently selected experts under an LRU policy; selected experts
-//! that do not fit are computed on the host with the CPU quantized kernels and
-//! accumulated into the layer output.
-//!
-//! Partial layers copy the selected route once as a combined idx/prob host
-//! buffer. Once every expert of a layer is resident, its slot map is cached on
-//! the device and the layer runs `moe_route` -> `moe_forward_cached` without a
-//! host sync. Expert uploads remain one `expert_pool_upload` ABI call per miss;
-//! the backend ABI has no batched upload entry.
-
 mod cache;
 mod fallback;
 mod format;
@@ -34,7 +18,7 @@ mod tests;
 pub(super) use load_experts::{
     load_offloaded_hf_experts_packed, load_offloaded_hf_experts_per_expert,
 };
-pub(super) use pack::has_nvfp4_routed_experts;
+pub(crate) use pack::has_nvfp4_routed_experts;
 pub(super) use runtime::{OffloadRuntime, run_offloaded_moe, validate_offloaded_weights};
 pub(super) use store::{MatrixLocation, OffloadedExpert};
 
@@ -179,6 +163,36 @@ fn parse_vram_mb_named(text: &str, env_name: &str) -> Result<u64, ModelError> {
 
 /// Maps configured routed-expert storage to a supported quantized host
 /// format. Dense routed experts cannot be offloaded.
+pub(super) fn routed_format(
+    quant: Qwen4WeightQuant,
+    config: &Qwen4TextConfig,
+    reader: &WeightReader,
+) -> Result<QuantFormat, ModelError> {
+    if quant == Qwen4WeightQuant::Dense && has_nvfp4_routed_experts(config, reader)? {
+        return Ok(QuantFormat::W4Group32);
+    }
+    expert_format_for_quant(quant)
+}
+
+pub(crate) fn backing_sizes(
+    quant: Qwen4WeightQuant,
+    config: &Qwen4TextConfig,
+    reader: &WeightReader,
+) -> Result<(u64, u64), ModelError> {
+    let format = routed_format(quant, config, reader)?;
+    let plan = PackIdentity::for_model(format, config, reader)?.plan()?;
+    let ram = plan
+        .layers
+        .iter()
+        .flatten()
+        .try_fold(0u64, |total, expert| {
+            total
+                .checked_add(expert.total_bytes())
+                .ok_or_else(|| ModelError::Config("expert backing overflows".into()))
+        })?;
+    Ok((ram, plan.total_bytes))
+}
+
 pub(super) fn expert_format_for_quant(
     quant: Qwen4WeightQuant,
 ) -> Result<kestrel_quant::QuantFormat, ModelError> {

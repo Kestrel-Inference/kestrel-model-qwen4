@@ -124,7 +124,10 @@ fn max_abs_diff(actual: &[f32], expected: &[f32], label: &str) -> f64 {
     maximum
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn run_forward(
     ctx: &Context,
     stream: &Stream,

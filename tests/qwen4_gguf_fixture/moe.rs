@@ -8,7 +8,10 @@ use super::quant::FixtureQuant;
 use super::writer::GgufTensor;
 use super::{FixtureLayout, Geometry};
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 pub(super) fn push_moe(
     tensors: &mut Vec<GgufTensor>,
     reader: &WeightReader,

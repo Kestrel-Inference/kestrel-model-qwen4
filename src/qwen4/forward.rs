@@ -383,6 +383,9 @@ fn compute_forward_hidden_impl(
     let vision_ops: Option<VisionOps> = model.vision.as_ref().and_then(|vision| vision.ops);
     let state_slots = device::to_u64(model.total_state_slots(), "state_slots")?;
     let max_blocks_per_seq = device::to_u64(input.max_blocks_per_seq, "max_blocks_per_seq")?;
+    if let (Some(experts), Some(tier)) = (&mut model.offload, &mut model.kv_tier) {
+        experts.rebalance(ctx, stream, tier, validated.tokens)?;
+    }
     let token_count = device::to_u64(validated.tokens, "token count")?;
     let num_seqs = device::to_u64(validated.num_seqs, "num_seqs")?;
     let Qwen4Model {

@@ -13,7 +13,10 @@ use kestrel_engine::sampling::SampleScratch;
 use kestrel_engine::types::{EngineError, FinishReason};
 
 impl Qwen4Engine {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub(super) fn run_chunked_prefill<F>(
         &mut self,
         state: &mut BatchState,

@@ -165,7 +165,7 @@ impl WeightPreparer<'_> {
                     "packed FP8 scale '{scales_key}' must be rank 3, got {scale_shape:?}"
                 )));
             };
-            if *s_experts as usize != experts || *scale_rows == 0 || *scale_cols == 0 {
+            if *s_experts != experts as u64 || *scale_rows == 0 || *scale_cols == 0 {
                 return Err(quant_error(format!(
                     "packed FP8 scale '{scales_key}' shape {scale_shape:?} incompatible with {experts} experts"
                 )));
@@ -182,8 +182,8 @@ impl WeightPreparer<'_> {
                 e5m2,
                 rows: rows_usize,
                 cols: cols_usize,
-                scale_rows: *scale_rows as usize,
-                scale_cols: *scale_cols as usize,
+                scale_rows: crate::qwen4::helpers::host_dimension(*scale_rows)?,
+                scale_cols: crate::qwen4::helpers::host_dimension(*scale_cols)?,
                 scale_elem_bytes,
                 scale_dtype,
             }));
@@ -337,7 +337,11 @@ impl WeightPreparer<'_> {
 
 /// Loads packed 3-D NVFP4/FP8 expert tensors for all experts. Returns `None`
 /// when neither `gate_up_proj` nor `down_proj` is stored quantized (dense path).
-#[allow(clippy::too_many_arguments, clippy::type_complexity)]
+#[allow(
+    clippy::too_many_arguments,
+    clippy::type_complexity,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn load_quantized_packed_experts(
     prep: &WeightPreparer<'_>,
     base_experts: &str,

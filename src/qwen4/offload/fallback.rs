@@ -55,7 +55,10 @@ pub(super) struct FallbackScratch {
     contrib_out: Vec<f32>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub(super) fn run_cpu_fallback(
     env: &ForwardEnv<'_>,
     hidden_in: &Buffer,

@@ -160,7 +160,10 @@ struct ChunkedPrefill {
     tokens: usize,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn run_prefill_segment(
     ctx: &Context,
     stream: &Stream,
@@ -233,7 +236,10 @@ fn offset_loop(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn run_decode_step(
     ctx: &Context,
     stream: &Stream,
@@ -294,7 +300,10 @@ fn compare_logits(actual: &[f32], expected: &[f32], label: &str) {
     println!("{label}: max_abs_diff={maximum:.9e}");
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn load_model(
     ctx: &Context,
     stream: &Stream,

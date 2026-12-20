@@ -392,7 +392,10 @@ pub(super) fn quant_selected_bytes(
 
 /// Prepared bytes for packed-3D quantized experts `(gate_up, down)`, or `None`
 /// when both packed sources are plain dense tensors.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub(super) fn quant_packed_experts_bytes(
     reader: &WeightReader,
     gate_prefix: &str,

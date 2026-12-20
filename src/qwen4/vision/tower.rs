@@ -188,7 +188,10 @@ impl VisionRuntime {
         })
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn encode_subbatch(
         &self,
         ctx: &Context,
@@ -271,7 +274,7 @@ impl VisionRuntime {
             .map_err(|_| ModelError::InvalidInput("vision merge size exceeds u32".to_string()))?;
 
         // Upload packed RGB, metadata and RoPE tables.
-        if batch.packed_rgb_u8.len() > scratch.raw.len() as usize {
+        if batch.packed_rgb_u8.len() as u64 > scratch.raw.len() {
             return Err(ModelError::Backend(
                 "vision packed RGB exceeds scratch buffer".to_string(),
             ));
@@ -311,7 +314,7 @@ impl VisionRuntime {
             ));
         }
         let pos_bytes = encode_f32_values(&pos_values, dtype).map_err(weight_error)?;
-        if pos_bytes.len() > scratch.pos_embed.len() as usize {
+        if pos_bytes.len() as u64 > scratch.pos_embed.len() {
             return Err(ModelError::Backend(
                 "vision pos_embed exceeds scratch buffer".to_string(),
             ));

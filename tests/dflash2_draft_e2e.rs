@@ -1,8 +1,5 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! End-to-end validation of the backend-op DFlash2 draft forward against the
-//! pure-Rust `kestrel-dflash2` CPU reference on a small synthetic checkpoint.
-
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -16,7 +13,10 @@ use kestrel_dflash2::{
 };
 use kestrel_model_qwen4::{DFlash2Draft, DFlash2LoadOptions, Qwen4Taps, Qwen4WeightQuant};
 use kestrel_weights::{WeightReader, decode_to_f32, encode_f32_values};
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 mod dflash2_fixture;
 const HIDDEN: usize = 32;
 const VOCAB: usize = 32;
@@ -617,9 +617,6 @@ fn dflash2_default_w8_draft_matches_reference_within_tolerance() {
         );
         return;
     }
-    // Measured default-W8 max_abs_diff vs f32 CPU reference: context_len=6
-    // -> 9.767056e-3, context_len=14 -> 9.100676e-3; greedy/sampled proposals
-    // remain identical. Tolerance 2.5e-2 leaves margin while catching regressions.
     for context_len in [6, 14] {
         run_scenario_with_options(
             &plugin_path,

@@ -236,7 +236,7 @@ impl Qwen4KvQuant {
     }
 
     /// Decodes one storage row payload back into compute-dtype bytes.
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) fn decode_row(
         self,
         stored: &[u8],

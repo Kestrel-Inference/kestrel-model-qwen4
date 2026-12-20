@@ -69,7 +69,10 @@ pub(super) fn expert_cache_key(layer_idx: usize, expert: usize) -> Result<u64, M
 }
 
 /// Uploads a batch of experts with one `expert_pool_upload_batch` call.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub(super) fn upload_expert_batch(
     pool: &ExpertPool,
     stream: &Stream,
@@ -205,7 +208,10 @@ fn build_host_matrix<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn prepare_host_matrix<'a>(
     location: &MatrixLocation,
     label: &str,
@@ -299,7 +305,10 @@ fn prepare_host_matrix<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn convert_nvfp4_for_upload<'a>(
     label: &str,
     pool_canonical: QuantFormat,
@@ -356,7 +365,10 @@ fn canonical_host_matrix<'a>(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn convert_native_for_upload<'a>(
     label: &str,
     pool_canonical: QuantFormat,

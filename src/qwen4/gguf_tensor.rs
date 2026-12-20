@@ -6,6 +6,7 @@
 
 use std::fs::File;
 
+#[cfg(test)]
 use kestrel_backend_abi::KESTREL_DTYPE_F32;
 use kestrel_weights::{
     GgufQuantType, StorageInfo, WeightReader, decode_to_f32, dequantize_gguf_quant_f32,
@@ -475,11 +476,6 @@ pub(super) fn reorder_columns(
         }
     }
     Ok(out)
-}
-
-#[allow(dead_code)]
-pub(super) fn logical_f32_dtype() -> u32 {
-    KESTREL_DTYPE_F32
 }
 
 #[cfg(test)]

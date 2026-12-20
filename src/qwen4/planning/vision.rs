@@ -219,12 +219,12 @@ pub(super) fn estimate_vision_weight_bytes(
             "vision tensor '{fc1_key}' must be rank 2"
         )));
     };
-    if *fc1_cols as usize != merged_dim || *projector_hidden == 0 {
+    if *fc1_cols != merged_dim as u64 || *projector_hidden == 0 {
         return Err(ModelError::Weights(format!(
             "vision merger fc1 shape {fc1_shape:?} does not match [N, {merged_dim}]"
         )));
     }
-    let projector_hidden = *projector_hidden as usize;
+    let projector_hidden = crate::qwen4::helpers::host_dimension(*projector_hidden)?;
     add(
         dense_linear(
             &format!("{prefix}.merger"),

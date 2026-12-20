@@ -40,7 +40,7 @@ const RESERVED_RANGE: std::ops::Range<usize> = 60..64;
 const EXPECTED_TOTAL_RANGE: std::ops::Range<usize> = 64..72;
 const LAYER_FORMATS_START: usize = 72;
 const LAYER_FORMAT_ENTRY_BYTES: usize = 4;
-const HEADER_BYTES_USIZE: usize = PACK_HEADER_BYTES as usize;
+pub(super) const HEADER_BYTES_USIZE: usize = PACK_HEADER_BYTES as usize;
 const MAX_LAYER_FORMATS: usize =
     (HEADER_BYTES_USIZE - LAYER_FORMATS_START) / LAYER_FORMAT_ENTRY_BYTES;
 
@@ -492,14 +492,26 @@ fn align_up(offset: u64, align: u64) -> Option<u64> {
     }
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "The validated fixed header uses compile-time u16 field ranges"
+)]
 fn read_u16(bytes: &[u8], range: std::ops::Range<usize>) -> u16 {
     u16::from_le_bytes(bytes[range].try_into().expect("u16 header field"))
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "The validated fixed header uses compile-time u32 field ranges"
+)]
 fn read_u32(bytes: &[u8], range: std::ops::Range<usize>) -> u32 {
     u32::from_le_bytes(bytes[range].try_into().expect("u32 header field"))
 }
 
+#[allow(
+    clippy::expect_used,
+    reason = "The validated fixed header uses compile-time u64 field ranges"
+)]
 fn read_u64(bytes: &[u8], range: std::ops::Range<usize>) -> u64 {
     u64::from_le_bytes(bytes[range].try_into().expect("u64 header field"))
 }

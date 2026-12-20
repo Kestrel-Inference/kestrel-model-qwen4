@@ -47,7 +47,10 @@ pub struct DFlash2Draft {
 }
 
 impl DFlash2Draft {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load(
         ctx: &Context,
         stream: &Stream,
@@ -71,7 +74,10 @@ impl DFlash2Draft {
     }
 
     /// Loads a draft model with explicit load-time quantization options.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_options(
         ctx: &Context,
         stream: &Stream,
@@ -98,7 +104,10 @@ impl DFlash2Draft {
     /// Loads a draft model with `active_slots` request-visible state slots
     /// plus `prefix_slots` additional slots that can hold cached prefix state
     /// via [`Self::copy_slot`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_prefix_slots(
         ctx: &Context,
         stream: &Stream,
@@ -125,7 +134,10 @@ impl DFlash2Draft {
 
     /// Loads a draft model with active + prefix slots and explicit load-time
     /// quantization options.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_prefix_slots_and_options(
         ctx: &Context,
         stream: &Stream,
@@ -150,7 +162,10 @@ impl DFlash2Draft {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn load_with_slots(
         ctx: &Context,
         stream: &Stream,
@@ -348,7 +363,10 @@ impl DFlash2Draft {
         device::checked_mul(slot_u64, self.ring_slot_bytes, "dflash2 ring offset")
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn append_context_taps(
         &mut self,
         ctx: &Context,
@@ -371,7 +389,10 @@ impl DFlash2Draft {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn propose_block(
         &mut self,
         ctx: &Context,

@@ -206,7 +206,10 @@ pub(super) struct Workspace {
     pub(super) taps: Option<TapWorkspace>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn ensure_workspace<'a>(
     slot: &'a mut Option<Workspace>,
     ctx: &Context,
@@ -256,7 +259,8 @@ pub(super) fn ensure_workspace<'a>(
     } else if let Some(workspace) = slot.as_mut() {
         workspace.ensure_taps(ctx, config, elem_size, tap_capture)?;
     }
-    Ok(slot.as_mut().expect("workspace allocated above"))
+    slot.as_mut()
+        .ok_or_else(|| ModelError::Backend("forward workspace unavailable".into()))
 }
 
 pub(super) fn workspace_needs_growth(
@@ -280,7 +284,10 @@ pub(super) fn workspace_needs_growth(
 }
 
 impl Workspace {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn allocate(
         ctx: &Context,
         stream: &Stream,
@@ -501,7 +508,10 @@ impl Workspace {
         Ok(Some((cache_view, positions_view)))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub(super) fn upload_ple_embeddings(
         &self,
         weights: &Qwen4Weights,

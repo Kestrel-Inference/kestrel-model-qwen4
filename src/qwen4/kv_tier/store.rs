@@ -31,6 +31,7 @@ use crate::ModelError;
 
 const PAGE_SIZE_U64: u64 = PAGE_SIZE as u64;
 
+#[cfg(test)]
 pub(super) type KvRowPair = (Vec<u8>, Vec<u8>);
 
 struct RowSegment {
@@ -487,7 +488,7 @@ impl KvTierStore {
     }
 
     /// Owned-row convenience wrapper around [`Self::read_rows_into`].
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) fn read_rows(
         &mut self,
         layer_slot: usize,
@@ -519,7 +520,10 @@ impl KvTierStore {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 fn stage_row_into(
     layout: &TierLayout,
     touched_map: &HashMap<u64, usize>,
@@ -608,7 +612,10 @@ fn build_segments_into(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 fn load_segments(
     backing: &mut Backing,
     layout: &TierLayout,

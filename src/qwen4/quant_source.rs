@@ -212,8 +212,8 @@ impl WeightPreparer<'_> {
                 let values = dequantize_nvfp4_canonical_f32(
                     &codes,
                     &canonical,
-                    *rows as usize,
-                    *cols as usize,
+                    crate::qwen4::helpers::host_dimension(*rows)?,
+                    crate::qwen4::helpers::host_dimension(*cols)?,
                 )
                 .map_err(|error| ModelError::Weights(format!("{name}: {error}")))?;
                 Ok(Some(values))
@@ -339,7 +339,9 @@ impl WeightPreparer<'_> {
             let mut scales_parts = Vec::with_capacity(names.len());
             let mut globals = Vec::with_capacity(names.len());
             for (index, &name) in names.iter().enumerate() {
-                let keys = keys_vec[index].as_ref().expect("nvfp4 keys");
+                let keys = keys_vec[index]
+                    .as_ref()
+                    .ok_or_else(|| ModelError::Weights(format!("{name}: missing NVFP4 keys")))?;
                 let (codes, scales_e4m3, global) =
                     self.read_nvfp4_parts(name, &part_shape, keys)?;
                 codes_parts.push(codes);
@@ -353,9 +355,12 @@ impl WeightPreparer<'_> {
                     effective_global_scale: globals[index],
                 });
             }
-            let (codes, scales_with_global) =
-                nvfp4_concat_rows(&parts, rows_per as usize, shape[1] as usize)
-                    .map_err(|error| ModelError::Weights(format!("{label}: {error}")))?;
+            let (codes, scales_with_global) = nvfp4_concat_rows(
+                &parts,
+                crate::qwen4::helpers::host_dimension(rows_per)?,
+                crate::qwen4::helpers::host_dimension(shape[1])?,
+            )
+            .map_err(|error| ModelError::Weights(format!("{label}: {error}")))?;
             return self
                 .prepare_nvfp4_payload(label, shape, &codes, &scales_with_global)
                 .map(Some);
@@ -423,25 +428,21 @@ impl WeightPreparer<'_> {
                 rows.len()
             )));
         }
-        if keys.format == LinearQuantFormat::Fp8Block || keys.format == LinearQuantFormat::Dense {
+        let total_rows = crate::qwen4::helpers::host_dimension(*total_rows)?;
+        let cols = crate::qwen4::helpers::host_dimension(*cols)?;
+        if keys.format == LinearQuantFormat::Fp8Block {
             let values = self
                 .load_linear_quant_values_f32(name, source_shape)?
                 .ok_or_else(|| quant_error(format!("'{name}' did not decode as quantized")))?;
-            let selected = select_f32_rows(&values, *total_rows as usize, *cols as usize, rows)?;
+            let selected = select_f32_rows(&values, total_rows, cols, rows)?;
             return self
                 .prepare_f32_values(name, out_shape, &selected, mode)
                 .map(Some);
         }
         let (codes, scales_e4m3, global) = self.read_nvfp4_parts(name, source_shape, &keys)?;
-        let (sel_codes, sel_scales) = nvfp4_select_rows(
-            &codes,
-            &scales_e4m3,
-            *total_rows as usize,
-            *cols as usize,
-            rows,
-            global,
-        )
-        .map_err(|error| ModelError::Weights(format!("{name}: {error}")))?;
+        let (sel_codes, sel_scales) =
+            nvfp4_select_rows(&codes, &scales_e4m3, total_rows, cols, rows, global)
+                .map_err(|error| ModelError::Weights(format!("{name}: {error}")))?;
         self.prepare_nvfp4_payload(name, out_shape, &sel_codes, &sel_scales)
             .map(Some)
     }
@@ -464,42 +465,26 @@ impl WeightPreparer<'_> {
         let [total_rows, cols] = source_shape else {
             return Err(quant_error(format!("q_proj '{name}' must be rank 2")));
         };
+        let total_rows = crate::qwen4::helpers::host_dimension(*total_rows)?;
+        let cols = crate::qwen4::helpers::host_dimension(*cols)?;
         if keys.format == LinearQuantFormat::Fp8Block {
             let values = self
                 .load_linear_quant_values_f32(name, source_shape)?
                 .ok_or_else(|| quant_error(format!("'{name}' did not decode as FP8")))?;
-            let q_values = select_f32_rows(&values, *total_rows as usize, *cols as usize, q_rows)?;
-            let gate_values =
-                select_f32_rows(&values, *total_rows as usize, *cols as usize, gate_rows)?;
-            let q_weight =
-                self.prepare_f32_values(&format!("{name}[q]"), split_shape, &q_values, mode)?;
-            let gate_weight =
-                self.prepare_f32_values(&format!("{name}[gate]"), split_shape, &gate_values, mode)?;
-            return Ok(Some((q_weight, gate_weight)));
+            let prepare = |part: &str, rows: &[u64]| {
+                let selected = select_f32_rows(&values, total_rows, cols, rows)?;
+                self.prepare_f32_values(&format!("{name}[{part}]"), split_shape, &selected, mode)
+            };
+            return Ok(Some((prepare("q", q_rows)?, prepare("gate", gate_rows)?)));
         }
-        let (codes, scales_e4m3, global) = self.read_nvfp4_parts(name, source_shape, &keys)?;
-        let (q_codes, q_scales) = nvfp4_select_rows(
-            &codes,
-            &scales_e4m3,
-            *total_rows as usize,
-            *cols as usize,
-            q_rows,
-            global,
-        )
-        .map_err(|error| ModelError::Weights(format!("{name}[q]: {error}")))?;
-        let (g_codes, g_scales) = nvfp4_select_rows(
-            &codes,
-            &scales_e4m3,
-            *total_rows as usize,
-            *cols as usize,
-            gate_rows,
-            global,
-        )
-        .map_err(|error| ModelError::Weights(format!("{name}[gate]: {error}")))?;
-        let q_weight =
-            self.prepare_nvfp4_payload(&format!("{name}[q]"), split_shape, &q_codes, &q_scales)?;
-        let gate_weight =
-            self.prepare_nvfp4_payload(&format!("{name}[gate]"), split_shape, &g_codes, &g_scales)?;
-        Ok(Some((q_weight, gate_weight)))
+        let (codes, scales, global) = self.read_nvfp4_parts(name, source_shape, &keys)?;
+        let prepare = |part: &str, rows: &[u64]| {
+            let label = format!("{name}[{part}]");
+            let (selected, selected_scales) =
+                nvfp4_select_rows(&codes, &scales, total_rows, cols, rows, global)
+                    .map_err(|error| ModelError::Weights(format!("{label}: {error}")))?;
+            self.prepare_nvfp4_payload(&label, split_shape, &selected, &selected_scales)
+        };
+        Ok(Some((prepare("q", q_rows)?, prepare("gate", gate_rows)?)))
     }
 }

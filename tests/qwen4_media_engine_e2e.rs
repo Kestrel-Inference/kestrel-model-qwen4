@@ -3,9 +3,15 @@
 //! Synthetic tiny Qwen4 vision-tower engine tests: media prefill parity,
 //! repeated images, text-only invariance, prefix bypass and DFlash2 fallback.
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 mod dflash2_fixture;
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 mod vision_fixture;
 
 use std::fs;

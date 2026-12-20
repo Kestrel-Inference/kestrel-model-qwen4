@@ -162,12 +162,12 @@ impl VisionLoader<'_> {
                 fc1_prefix
             )));
         };
-        if *fc1_cols as usize != merged_dim || *projector_hidden == 0 {
+        if *fc1_cols != merged_dim as u64 || *projector_hidden == 0 {
             return Err(ModelError::Weights(format!(
                 "vision merger fc1 shape {fc1_shape:?} does not match [N, {merged_dim}]"
             )));
         }
-        let projector_hidden = *projector_hidden as usize;
+        let projector_hidden = crate::qwen4::helpers::host_dimension(*projector_hidden)?;
         let merger_fc1 = self.load_linear(&fc1_prefix, projector_hidden, merged_dim)?;
         let fc2_prefix = self.key("merger.linear_fc2");
         let merger_fc2 = self.load_linear(&fc2_prefix, config.out_hidden_size, projector_hidden)?;
@@ -298,7 +298,7 @@ impl VisionLoader<'_> {
             let expected = 3usize
                 .checked_mul(hidden)
                 .and_then(|n| n.checked_mul(hidden))
-                .and_then(|n| n.checked_mul(self.elem_size as usize));
+                .and_then(|n| n.checked_mul(usize::try_from(self.elem_size).ok()?));
             if expected != Some(bytes.len()) {
                 return Err(ModelError::Weights(format!(
                     "tensor '{weight_key}' converted length {} does not match 3*hidden*hidden",
@@ -306,7 +306,7 @@ impl VisionLoader<'_> {
                 )));
             }
             let row_bytes = hidden
-                .checked_mul(self.elem_size as usize)
+                .checked_mul(crate::qwen4::helpers::host_dimension(self.elem_size)?)
                 .ok_or_else(|| ModelError::Weights("qkv row bytes overflow".to_string()))?;
             for (part, (start, end)) in ranges.into_iter().enumerate() {
                 let rows: Vec<u64> = (start..end).collect();
@@ -376,7 +376,7 @@ impl VisionLoader<'_> {
             .read_converted(&bias_key, self.compute_dtype)
             .map_err(weight_error)?;
         let part_bytes = hidden
-            .checked_mul(self.elem_size as usize)
+            .checked_mul(crate::qwen4::helpers::host_dimension(self.elem_size)?)
             .ok_or_else(|| ModelError::Weights("qkv bias part bytes overflow".to_string()))?;
         if bytes.len() != 3 * part_bytes {
             return Err(ModelError::Weights(format!(

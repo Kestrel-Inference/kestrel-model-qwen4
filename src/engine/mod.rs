@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: Apache-2.0
 
+mod backing;
 mod config;
+pub(crate) use backing::BackingBudget;
 mod decode_graph;
-#[allow(clippy::module_inception)]
+#[allow(
+    clippy::module_inception,
+    reason = "The public module groups a private implementation and its adapters"
+)]
 mod engine;
 mod generate;
+mod load_plan;
 mod media;
+mod placement;
 mod prefill;
 mod prefix;
 mod prefix_prefill;

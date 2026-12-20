@@ -95,7 +95,10 @@ struct SegmentResult {
     taps: Option<Vec<f32>>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn run_segment(
     ctx: &Context,
     stream: &Stream,

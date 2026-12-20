@@ -343,7 +343,10 @@ pub(super) fn run_qsa_indexer(
         .map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn run_attention(
     env: &ForwardEnv<'_>,
     attention: &DenseAttentionWeights,

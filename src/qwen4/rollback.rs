@@ -115,7 +115,10 @@ impl RollbackState {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 fn copy_layer_state(
     ctx: &Context,
     stream: &Stream,

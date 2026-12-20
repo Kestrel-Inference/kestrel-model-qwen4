@@ -268,6 +268,14 @@ pub(super) fn validate_forward_input(
     })
 }
 
+pub(super) fn host_dimension(value: u64) -> Result<usize, ModelError> {
+    usize::try_from(value).map_err(|_| {
+        ModelError::Weights(format!(
+            "tensor dimension {value} exceeds host address space"
+        ))
+    })
+}
+
 fn to_u64_checked(value: usize, what: &str) -> Result<u64, ModelError> {
     u64::try_from(value)
         .map_err(|_| ModelError::InvalidInput(format!("{what} {value} exceeds u64")))

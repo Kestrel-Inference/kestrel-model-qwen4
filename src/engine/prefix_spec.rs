@@ -114,7 +114,10 @@ struct PrefixSpecRunner<'a> {
 }
 
 impl PrefixSpecRunner<'_> {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn forward_sequence(
         &mut self,
         sequence: &mut ActiveSequence,
@@ -161,7 +164,10 @@ impl PrefixSpecRunner<'_> {
         Ok(output)
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn sample_target(
         &mut self,
         sequence: &ActiveSequence,
@@ -197,7 +203,10 @@ impl PrefixSpecRunner<'_> {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn verify_exact(
         &self,
         sequence: &ActiveSequence,

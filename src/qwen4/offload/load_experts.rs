@@ -94,7 +94,10 @@ fn read_concat_rows_f32(
     Ok(values)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub(crate) fn load_offloaded_hf_experts_per_expert(
     config: &Qwen4TextConfig,
     reader: &WeightReader,
@@ -248,7 +251,7 @@ pub(crate) fn load_offloaded_hf_experts_packed(
             })?;
             let gate_up_values = gate_reader
                 .as_ref()
-                .expect("dense gate reader")
+                .ok_or_else(|| ModelError::Weights("missing dense gate reader".into()))?
                 .read_f32_range(gate_offset, gate_up_block, &gate_up_label)?;
             let location =
                 target.store_matrix(&gate_up_values, two_intermediate, hidden, &gate_up_label)?;
@@ -265,7 +268,7 @@ pub(crate) fn load_offloaded_hf_experts_packed(
                 .ok_or_else(|| ModelError::Weights("expert down offset overflows".to_string()))?;
             let down_values = down_reader
                 .as_ref()
-                .expect("dense down reader")
+                .ok_or_else(|| ModelError::Weights("missing dense down reader".into()))?
                 .read_f32_range(down_offset, down_block, &down_label)?;
             target.store_matrix(&down_values, hidden, intermediate, &down_label)?
         };
@@ -274,7 +277,10 @@ pub(crate) fn load_offloaded_hf_experts_packed(
     Ok(out)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub(crate) fn load_offloaded_gguf_moe(
     reader: &WeightReader,
     base: &str,
@@ -313,7 +319,10 @@ pub(crate) fn load_offloaded_gguf_moe(
     })
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub(crate) fn load_offloaded_gguf_experts(
     reader: &WeightReader,
     base: &str,
@@ -433,7 +442,10 @@ pub(crate) fn load_offloaded_gguf_experts(
     Ok(descriptors)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn load_gguf_matrix(
     raw: &RawTensorReader<'_>,
     element_offset: u64,
@@ -464,7 +476,10 @@ fn load_gguf_matrix(
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn load_gguf_gate_up_pair(
     gate: &RawTensorReader<'_>,
     up: &RawTensorReader<'_>,

@@ -4,7 +4,10 @@
 //! checkpoint: prefill, chunked prefill, decode, forward_last_logits,
 //! quantized weights, and GGUF loading.
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 mod qwen4_gguf_fixture;
 
 use std::fs;
@@ -134,7 +137,10 @@ struct SegmentResult {
     taps: Option<TapSnapshot>,
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn run_segment(
     ctx: &Context,
     stream: &Stream,

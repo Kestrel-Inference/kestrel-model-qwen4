@@ -203,7 +203,10 @@ fn prefill(ctx: &Context, stream: &Stream, model: &mut Qwen4Model, prompt_ids: &
     read_logits(ctx, stream, &output)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn greedy_decode(
     ctx: &Context,
     stream: &Stream,
@@ -394,7 +397,10 @@ fn qwen4_mini_golden_raw_chat_and_greedy() {
     println!("qwen4 mini golden validation passed");
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn forward_segment(
     ctx: &Context,
     stream: &Stream,

@@ -13,7 +13,10 @@ use kestrel_backend_abi::KESTREL_DTYPE_F32;
 use kestrel_engine::{GenerateOutput, GenerateRequest, SamplingParams};
 use kestrel_model_qwen4::{Qwen4Engine, Qwen4EngineConfig};
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 mod dflash2_fixture;
 
 use dflash2_fixture::{RAW_PROMPT, TempDir, draft_spec, greedy_request, resolve_fixture};

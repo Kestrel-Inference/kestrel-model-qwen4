@@ -335,14 +335,121 @@ impl KvTierRuntime {
         })
     }
 
+    pub(crate) fn staging_bytes(&self, tokens: usize) -> Result<u64, ModelError> {
+        workspace_bytes(
+            self.selected_width as u64,
+            self.compute_row_bytes() as u64,
+            self.query_batch,
+            tokens,
+        )
+    }
+
+    pub(crate) fn release_staging(&mut self) {
+        self.stage = None;
+        self.kv_stage = None;
+    }
+
     pub(super) fn query_batch(&self) -> usize {
         self.query_batch
     }
 }
 
+fn upload_size(
+    rows_u64: u64,
+    tokens_u64: u64,
+    selected_width_u64: u64,
+    row_bytes: u64,
+) -> Result<u64, ModelError> {
+    let kv_bytes = rows_u64
+        .checked_mul(row_bytes)
+        .and_then(|value| value.checked_mul(2))
+        .ok_or_else(|| ModelError::Backend("KV tier stage size overflows u64".to_string()))?;
+    let selected_bytes = tokens_u64
+        .checked_mul(selected_width_u64)
+        .and_then(|value| value.checked_mul(4))
+        .ok_or_else(|| {
+            ModelError::Backend("KV tier selected stage size overflows u64".to_string())
+        })?;
+    let block_table_bytes = rows_u64.checked_mul(4).ok_or_else(|| {
+        ModelError::Backend("KV tier block table stage size overflows u64".to_string())
+    })?;
+    let meta_bytes = selected_bytes
+        .checked_add(block_table_bytes)
+        .and_then(|value| value.checked_add(8))
+        .ok_or_else(|| {
+            ModelError::Backend("KV tier metadata stage size overflows u64".to_string())
+        })?;
+    let upload_bytes = kv_bytes
+        .checked_add(meta_bytes)
+        .ok_or_else(|| ModelError::Backend("KV tier staging size overflows u64".to_string()))?;
+    Ok(upload_bytes)
+}
+
+pub(crate) fn backing_pages(
+    config: &Qwen4TextConfig,
+    elem_size: u64,
+    blocks: usize,
+    block_size: usize,
+    tier: &Qwen4KvTierConfig,
+) -> Result<(u64, u64), ModelError> {
+    let layout = TierLayout::new(
+        super::full_attention_layer_count(config),
+        blocks,
+        block_size,
+        config.num_key_value_heads,
+        config.head_dim,
+        elem_size,
+        tier.quant,
+    )?;
+    let page = kestrel_storage::PAGE_SIZE as u64;
+    let bytes = |pages: u64| {
+        pages
+            .checked_mul(page)
+            .ok_or_else(|| ModelError::Config("KV backing size overflows".into()))
+    };
+    Ok((
+        bytes(layout.total_pages)?,
+        bytes(tier.ram_cache_bytes.max(1).div_ceil(page))?,
+    ))
+}
+
+pub(crate) fn tier_workspace_bytes(
+    config: &Qwen4TextConfig,
+    elem_size: u64,
+    tokens: usize,
+) -> Result<u64, ModelError> {
+    let overflow = || ModelError::Config("KV staging geometry overflows u64".into());
+    let width = config.indexer_selected_width() as u64;
+    let row_bytes = (config.num_key_value_heads as u64)
+        .checked_mul(config.head_dim as u64)
+        .and_then(|n| n.checked_mul(elem_size))
+        .ok_or_else(overflow)?;
+    workspace_bytes(width, row_bytes, query_batch_from_env()?, tokens)
+}
+
+fn workspace_bytes(
+    width: u64,
+    row_bytes: u64,
+    query_batch: usize,
+    tokens: usize,
+) -> Result<u64, ModelError> {
+    let overflow = || ModelError::Config("KV staging geometry overflows u64".into());
+    let batch = query_batch.min(tokens) as u64;
+    let rows = width.checked_mul(batch).ok_or_else(overflow)?;
+    let reads = upload_size(rows, batch, width, row_bytes)?;
+    (tokens as u64)
+        .checked_mul(row_bytes)
+        .and_then(|n| n.checked_mul(2))
+        .and_then(|writes| reads.checked_add(writes))
+        .ok_or_else(overflow)
+}
+
 /// Ensures reusable device staging buffers cover `rows` staged rows and
 /// `tokens` query tokens, growing them monotonically without reallocating.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn ensure_stage_buffers<'a>(
     ctx: &Context,
     compute_row_bytes: usize,
@@ -368,28 +475,7 @@ pub(super) fn ensure_stage_buffers<'a>(
             .map_err(|_| ModelError::Backend("KV tier selected width exceeds u64".to_string()))?;
         let tokens_u64 = u64::try_from(new_tokens)
             .map_err(|_| ModelError::Backend("KV tier stage tokens exceed u64".to_string()))?;
-        let kv_bytes = rows_u64
-            .checked_mul(row_bytes)
-            .and_then(|value| value.checked_mul(2))
-            .ok_or_else(|| ModelError::Backend("KV tier stage size overflows u64".to_string()))?;
-        let selected_bytes = tokens_u64
-            .checked_mul(selected_width_u64)
-            .and_then(|value| value.checked_mul(4))
-            .ok_or_else(|| {
-                ModelError::Backend("KV tier selected stage size overflows u64".to_string())
-            })?;
-        let block_table_bytes = rows_u64.checked_mul(4).ok_or_else(|| {
-            ModelError::Backend("KV tier block table stage size overflows u64".to_string())
-        })?;
-        let meta_bytes = selected_bytes
-            .checked_add(block_table_bytes)
-            .and_then(|value| value.checked_add(8))
-            .ok_or_else(|| {
-                ModelError::Backend("KV tier metadata stage size overflows u64".to_string())
-            })?;
-        let upload_bytes = kv_bytes
-            .checked_add(meta_bytes)
-            .ok_or_else(|| ModelError::Backend("KV tier staging size overflows u64".to_string()))?;
+        let upload_bytes = upload_size(rows_u64, tokens_u64, selected_width_u64, row_bytes)?;
         let upload = ctx.alloc_buffer(upload_bytes).map_err(backend_error)?;
         *stage = Some(StageBuffers {
             rows: new_rows,

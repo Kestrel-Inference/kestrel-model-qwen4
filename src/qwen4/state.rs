@@ -235,7 +235,10 @@ pub(super) fn zero_state_slot(
         .map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn copy_state_slot(
     ctx: &Context,
     stream: &Stream,

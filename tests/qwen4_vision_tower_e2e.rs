@@ -2,7 +2,10 @@
 
 //! Vision tower golden tests against a naive host FP64 reference.
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 mod vision_fixture;
 
 use kestrel_backend::{Context, Plugin, Stream};

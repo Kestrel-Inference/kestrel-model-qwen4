@@ -13,7 +13,10 @@ use super::{DFlash2Draft, ModelError, dflash_slot_error};
 use crate::device;
 use crate::error::backend_error;
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn propose_block(
     draft: &mut DFlash2Draft,
     ctx: &Context,

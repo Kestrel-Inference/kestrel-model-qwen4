@@ -37,7 +37,10 @@ pub(super) struct TierLayout {
 }
 
 impl TierLayout {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub(super) fn new(
         num_kv_layers: usize,
         num_kv_blocks: usize,

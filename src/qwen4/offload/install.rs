@@ -143,7 +143,10 @@ impl PendingBatch {
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub(super) fn populate_expert_slots<F>(
     layer_idx: usize,
     offloaded_experts: &[OffloadedExpert],
@@ -180,7 +183,10 @@ where
     result
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn populate_inner<F>(
     layer_idx: usize,
     offloaded_experts: &[OffloadedExpert],
@@ -341,7 +347,10 @@ where
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn flush_pending<F>(
     pending: &mut PendingBatch,
     snapshot: &mut Option<BatchSnapshot>,

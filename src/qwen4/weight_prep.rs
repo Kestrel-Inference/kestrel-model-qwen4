@@ -471,7 +471,10 @@ impl<'a> WeightPreparer<'a> {
 
 /// Loads one packed expert tensor `[experts, rows, cols]` into prepared
 /// per-expert weights using `mode` for each expert block.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn load_packed_experts(
     prep: &WeightPreparer<'_>,
     compute_dtype: u32,

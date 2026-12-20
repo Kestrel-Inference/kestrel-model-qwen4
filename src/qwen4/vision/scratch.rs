@@ -38,7 +38,10 @@ pub(super) struct Scratch {
 }
 
 impl Scratch {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub(super) fn allocate(
         ctx: &Context,
         config: &Qwen4VisionConfig,
@@ -92,7 +95,10 @@ pub(super) fn bytes_i32(values: &[i32]) -> Vec<u8> {
         .collect()
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn linear_to(
     ctx: &Context,
     stream: &Stream,
@@ -120,7 +126,10 @@ pub(super) fn linear_to(
     )
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn layer_norm(
     ctx: &Context,
     stream: &Stream,
@@ -157,7 +166,10 @@ pub(super) fn layer_norm(
     .map_err(backend_error)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 pub(super) fn add_to(
     ctx: &Context,
     stream: &Stream,

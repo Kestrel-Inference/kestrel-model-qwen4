@@ -147,7 +147,10 @@ pub(super) fn validate_request_media(
     Ok(Some(SequenceMrope { coords, delta }))
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+)]
 fn validate_media_item(
     config: &Qwen4TextConfig,
     vision: &crate::qwen4::Qwen4VisionConfig,

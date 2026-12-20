@@ -16,7 +16,7 @@ use super::load;
 use super::offload::{
     ExpertOffloadStats, OffloadLoad, OffloadRuntime, Qwen4OffloadConfig, validate_offloaded_weights,
 };
-use super::options::{Qwen4LoadOptions, Qwen4WeightQuant};
+use super::options::Qwen4LoadOptions;
 use super::rollback::{self, RollbackState};
 use super::state::{LoadSettings, Qwen4Weights};
 use super::state_copy;
@@ -26,54 +26,8 @@ use super::workspace::{Workspace, workspace_needs_growth};
 use crate::ModelError;
 use crate::validate::compute_elem_size;
 
-/// Per packed token 3D M-RoPE coordinates for one forward call.
-#[derive(Debug, Clone, Copy)]
-pub struct Qwen4MropeInput<'a> {
-    pub coords: &'a [[i32; 3]],
-}
-
-/// One vision scatter application for a forward call: source rows
-/// `[rows, hidden]` and `INT32 [rows]` destination positions in the packed
-/// forward token buffer (`< 0` rows are skipped).
-#[derive(Debug, Clone, Copy)]
-pub struct Qwen4MediaScatter<'a> {
-    pub source: &'a Buffer,
-    pub positions: &'a Buffer,
-    pub rows: usize,
-}
-
-/// Optional per-forward multimodal extras (default empty: text-only path).
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Qwen4ForwardExtras<'a> {
-    pub mrope: Option<Qwen4MropeInput<'a>>,
-    pub media: &'a [Qwen4MediaScatter<'a>],
-}
-
-impl<'a> Qwen4ForwardExtras<'a> {
-    pub const EMPTY: Self = Self {
-        mrope: None,
-        media: &[],
-    };
-}
-
-/// Packed forward input for one Qwen4-MoE text model call.
-///
-/// Tokens are packed in sequence order; `query_lens` gives the token count per
-/// sequence (summing to `token_ids.len()`), and `seq_lens` gives the total KV
-/// length (cached + new) per sequence.
-#[derive(Debug)]
-pub struct Qwen4ForwardInput<'a> {
-    pub token_ids: &'a [u32],
-    pub positions: &'a [u32],
-    pub slot_mapping: &'a [i32],
-    /// Row-major `[num_seqs, max_blocks_per_seq]` block ids.
-    pub block_table: &'a [i32],
-    pub max_blocks_per_seq: usize,
-    pub seq_lens: &'a [u32],
-    pub query_lens: &'a [u32],
-    /// State slot per sequence (distinct, `< active_state_slots`).
-    pub seq_slots: &'a [u32],
-}
+mod input;
+pub use input::{Qwen4ForwardExtras, Qwen4ForwardInput, Qwen4MediaScatter, Qwen4MropeInput};
 
 /// Forward result: logits for every input token `[rows, vocab_size]` in the
 /// model's compute dtype.
@@ -130,7 +84,10 @@ pub struct Qwen4Model {
 }
 
 impl Qwen4Model {
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load(
         ctx: &Context,
         stream: &Stream,
@@ -157,7 +114,10 @@ impl Qwen4Model {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_options(
         ctx: &Context,
         stream: &Stream,
@@ -189,7 +149,10 @@ impl Qwen4Model {
 
     /// Loads a model with `active_state_slots` request-visible state slots
     /// and no extra prefix snapshot slots.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_options_and_offload(
         ctx: &Context,
         stream: &Stream,
@@ -223,7 +186,10 @@ impl Qwen4Model {
     /// Loads a model with `active_state_slots` request-visible state slots
     /// plus `prefix_state_slots` additional slots that can hold cached prefix
     /// snapshots via [`Self::copy_state_slot`].
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_prefix_slots(
         ctx: &Context,
         stream: &Stream,
@@ -257,7 +223,10 @@ impl Qwen4Model {
     /// Loads a model with `active_state_slots` request-visible state slots,
     /// `prefix_state_slots` prefix snapshot slots, explicit load options, and
     /// optional tiered routed-expert offload configuration.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_prefix_slots_and_offload(
         ctx: &Context,
         stream: &Stream,
@@ -292,7 +261,10 @@ impl Qwen4Model {
     /// Loads a model with request-visible and prefix state slots, explicit
     /// load options, optional routed-expert offload, and optional host-tiered
     /// full-attention KV storage.
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub fn load_with_prefix_slots_offload_and_kv_tier(
         ctx: &Context,
         stream: &Stream,
@@ -325,7 +297,10 @@ impl Qwen4Model {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn load_with_slots(
         ctx: &Context,
         stream: &Stream,
@@ -405,14 +380,7 @@ impl Qwen4Model {
         let kv_tier_enabled = kv_tier_runtime.is_some();
         let (weights, offload_runtime, offload_store_reused) = if let Some(offload_config) = offload
         {
-            let format = match options.experts {
-                Qwen4WeightQuant::Dense
-                    if super::offload::has_nvfp4_routed_experts(&config, reader)? =>
-                {
-                    kestrel_quant::QuantFormat::W4Group32
-                }
-                other => super::offload::expert_format_for_quant(other)?,
-            };
+            let format = super::offload::routed_format(options.experts, &config, reader)?;
             let store_dir = offload_config.prepare_store_dir()?;
             let load_target = OffloadLoad::open(format, &config, reader, store_dir)?;
             let weights = {
@@ -555,6 +523,12 @@ impl Qwen4Model {
     /// Cumulative host-tiered KV counters, or `None` when KV tier is disabled.
     pub fn kv_tier_stats(&self) -> Option<KvTierStats> {
         self.kv_tier.as_ref().map(KvTierRuntime::stats)
+    }
+
+    pub(crate) fn share_staging_budget(&mut self, combined: u64, cap: u64) {
+        if let Some(runtime) = self.offload.as_mut() {
+            runtime.share_staging_budget(combined, cap);
+        }
     }
 
     /// Loaded vision tower runtime, or `None` when this checkpoint has no

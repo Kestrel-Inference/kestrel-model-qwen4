@@ -70,7 +70,10 @@ impl WeightPreparer<'_> {
         Ok((scale_values, s_rows, s_cols, e5m2))
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn convert_fp8_chunks<F>(
         &self,
         label: &str,
@@ -269,7 +272,10 @@ impl WeightPreparer<'_> {
         )
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     pub(crate) fn prepare_fp8_block_bytes(
         &self,
         label: &str,
@@ -281,7 +287,7 @@ impl WeightPreparer<'_> {
         e5m2: bool,
         mode: Qwen4WeightQuant,
     ) -> Result<PreparedWeight, ModelError> {
-        let cols = shape[1] as usize;
+        let cols = crate::qwen4::helpers::host_dimension(shape[1])?;
         if !weight_bytes.len().is_multiple_of(cols) {
             return Err(quant_error(format!(
                 "FP8 expert weight '{label}' bytes {} not divisible by cols {cols}",

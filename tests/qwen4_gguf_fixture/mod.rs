@@ -294,7 +294,10 @@ fn build_tensors(
     Ok(tensors)
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn push_hc(
     tensors: &mut Vec<GgufTensor>,
     reader: &WeightReader,
@@ -384,7 +387,10 @@ fn push_hc(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn push_linear(
     tensors: &mut Vec<GgufTensor>,
     reader: &WeightReader,
@@ -549,7 +555,10 @@ fn push_linear(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn push_attention(
     tensors: &mut Vec<GgufTensor>,
     reader: &WeightReader,
@@ -642,7 +651,10 @@ fn push_attention(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn push_ple(
     tensors: &mut Vec<GgufTensor>,
     reader: &WeightReader,

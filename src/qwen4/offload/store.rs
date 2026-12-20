@@ -52,7 +52,6 @@ pub(crate) struct MatrixLocation {
 }
 
 impl MatrixLocation {
-    #[cfg(test)]
     pub fn total_bytes(&self) -> u64 {
         self.data.len.saturating_add(self.scales.len)
     }
@@ -66,7 +65,6 @@ pub(crate) struct OffloadedExpert {
 }
 
 impl OffloadedExpert {
-    #[cfg(test)]
     pub fn total_bytes(&self) -> u64 {
         self.gate_up
             .total_bytes()
@@ -359,7 +357,7 @@ impl HostExpertStore {
             Ok(file) => file,
             Err(_) => return Ok(None),
         };
-        let mut header_bytes = vec![0_u8; usize::try_from(PACK_HEADER_BYTES).expect("header fits")];
+        let mut header_bytes = vec![0_u8; super::pack::HEADER_BYTES_USIZE];
         if file.read_exact(&mut header_bytes).is_err() {
             return Ok(None);
         }

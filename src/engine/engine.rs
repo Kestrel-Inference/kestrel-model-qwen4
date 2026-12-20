@@ -5,20 +5,16 @@ use std::path::Path;
 
 use crate::qwen4::{
     DFlash2Config, DFlash2Draft, DFlash2LoadOptions, ExpertOffloadStats, KvTierStats,
-    Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4Model, Qwen4OffloadConfig, Qwen4TextConfig,
-    Qwen4WeightBreakdown, estimate_qwen4_device_breakdown, estimate_qwen4_weight_breakdown,
-    full_attention_layer_count,
+    Qwen4KvTierConfig, Qwen4Model, Qwen4OffloadConfig, Qwen4TextConfig,
 };
 use kestrel_backend::{Context, Plugin, Stream};
 use kestrel_kv::{HybridPrefixCache, PagedKvPool};
-use kestrel_plan::{
-    DeviceCandidate, ExecutionPlan, PlanModel, PlanRequest, plan_execution_with_fixed_overhead,
-    select_compute_dtype,
-};
+use kestrel_plan::{DeviceCandidate, ExecutionPlan};
 use kestrel_weights::WeightReader;
 
 use super::config::Qwen4EngineConfig;
 use super::decode_graph::DecodeGraphRuntime;
+use super::load_plan::LoadPlan;
 use super::media::BatchMediaEntry;
 use super::prefix::{PrefixSequenceState, validate_prefix_state_config};
 use kestrel_engine::types::{EngineError, SpecDecodeStats, StageBackend};
@@ -64,7 +60,7 @@ impl Qwen4Engine {
         model_dir: &Path,
         config: Qwen4EngineConfig,
     ) -> Result<Self, EngineError> {
-        Self::load_stages_inner(backends, model_dir, config)
+        Self::load_stages_inner(backends, model_dir, config, Default::default())
     }
 
     /// Loads a Qwen4 engine with explicit routed-expert offload and KV-tier
@@ -78,13 +74,31 @@ impl Qwen4Engine {
         kv_tier: Option<Qwen4KvTierConfig>,
     ) -> Result<Self, EngineError> {
         config.runtime.tier_configs = Some((offload, kv_tier));
-        Self::load_stages_inner(backends, model_dir, config)
+        Self::load_stages_inner(backends, model_dir, config, Default::default())
     }
 
-    fn load_stages_inner(
+    /// Resource ceilings for model packages sharing this engine, in bytes.
+    pub fn load_stages_with_backing(
         backends: &[StageBackend],
         model_dir: &Path,
         config: Qwen4EngineConfig,
+        ram: Option<u64>,
+        ssd: Option<u64>,
+        root: Option<std::path::PathBuf>,
+    ) -> Result<Self, EngineError> {
+        Self::load_stages_inner(
+            backends,
+            model_dir,
+            config,
+            super::BackingBudget { ram, ssd, root },
+        )
+    }
+
+    pub(crate) fn load_stages_inner(
+        backends: &[StageBackend],
+        model_dir: &Path,
+        config: Qwen4EngineConfig,
+        budget: super::BackingBudget,
     ) -> Result<Self, EngineError> {
         config.validate_limits()?;
         validate_prefix_state_config(&config)?;
@@ -120,18 +134,11 @@ impl Qwen4Engine {
             .device_caps(backend.device_index)
             .map_err(backend_error)?;
         let plugin_name = plugin.metadata().name.clone();
-        let candidates = [DeviceCandidate {
+        let device = DeviceCandidate {
             plugin_id: plugin_name.clone(),
             device_index: backend.device_index,
             caps,
-        }];
-        let required_kv_blocks = config
-            .max_context
-            .div_ceil(config.block_size)
-            .checked_mul(config.max_sequences)
-            .ok_or_else(|| {
-                EngineError::InvalidArgument("Qwen4 KV block requirement overflows".to_string())
-            })?;
+        };
         let draft_plan = match &config.dflash2_model_dir {
             None => None,
             Some(draft_dir) => {
@@ -166,72 +173,21 @@ impl Qwen4Engine {
                 Some((draft_dir.clone(), draft_config, tap_layers))
             }
         };
-        let options = match config.runtime.load_options {
-            Some(options) => options,
-            None => Qwen4LoadOptions::for_reader(&reader)
-                .with_env_overrides()
-                .map_err(EngineError::Model)?,
-        };
-        let (offload, kv_tier) = match &config.runtime.tier_configs {
-            Some((offload, kv_tier)) => (offload.clone(), kv_tier.clone()),
-            None => (
-                Qwen4OffloadConfig::from_env().map_err(EngineError::Model)?,
-                Qwen4KvTierConfig::from_env().map_err(EngineError::Model)?,
-            ),
-        };
-        let compute_dtype = select_compute_dtype(&candidates[0], config.compute_dtype)?;
-        let weight_breakdown = estimate_qwen4_weight_breakdown(
-            &model_config,
-            &reader,
-            options,
-            compute_dtype,
-            config.max_context,
-        )
-        .map_err(EngineError::Model)?;
-        let target_weight_bytes = planned_qwen4_weight_bytes(weight_breakdown, offload.as_ref());
-        let estimate = estimate_qwen4_device_breakdown(
-            &model_config,
-            &reader,
-            options,
-            compute_dtype,
-            config.max_context,
-            config.max_sequences,
-            config.prefix_state_slots,
-            draft_plan.as_ref().map(|(_, draft_config, _)| draft_config),
-        )
-        .map_err(EngineError::Model)?;
-        // Keep optional DFlash2 draft weights resident in the planner charge,
-        // matching `estimate.total_weight_bytes()` when offload is disabled.
-        let planned_weight_bytes = target_weight_bytes + estimate.draft_weight_bytes;
-        let vram_reported =
-            candidates[0].caps.vram_free_bytes > 0 || candidates[0].caps.vram_total_bytes > 0;
-        let (kv_cache_resident, kv_blocks_per_stage) = qwen4_plan_kv_policy(
+        let mut load = LoadPlan::resolve(
+            &device,
             &config,
-            required_kv_blocks,
-            vram_reported,
-            kv_tier.is_some(),
-        );
-        let plan_request = PlanRequest {
-            model: PlanModel {
-                num_layers: model_config.num_hidden_layers,
-                num_kv_layers: full_attention_layer_count(&model_config),
-                num_kv_heads: model_config.num_key_value_heads,
-                head_dim: model_config.head_dim,
-                weight_bytes: planned_weight_bytes,
-            },
-            pipeline_stages: 1,
-            block_size: config.block_size,
-            max_context: config.max_context,
-            max_sequences: config.max_sequences,
-            preferred_dtype: config.compute_dtype,
-            kv_blocks_per_stage,
-            kv_cache_resident,
-        };
-        let plan = plan_execution_with_fixed_overhead(
-            &candidates,
-            &plan_request,
-            estimate.fixed_overhead_bytes(),
+            &model_config,
+            &reader,
+            draft_plan.as_ref().map(|(_, draft, _)| draft),
         )?;
+        budget.apply(&mut load, &model_config, &reader)?;
+        let LoadPlan {
+            plan,
+            options,
+            offload,
+            kv_tier,
+            shared,
+        } = load;
         validate_stage_plan(&plan, 1, model_config.num_hidden_layers)?;
         let stage = plan
             .stages
@@ -254,6 +210,13 @@ impl Qwen4Engine {
         let stream = context.create_stream().map_err(backend_error)?;
         let state_slots = config.max_sequences;
         let prefix_state_slots = config.prefix_state_slots;
+        let prefix_start = i32::try_from(state_slots)
+            .map_err(|_| EngineError::InvalidArgument("state slot count exceeds i32".into()))?;
+        if prefix_state_slots > (i32::MAX - prefix_start) as usize {
+            return Err(EngineError::InvalidArgument(
+                "prefix state slot range exceeds i32".into(),
+            ));
+        }
         let use_prefix_cache = prefix_state_slots > 0;
         let mut model = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
             &context,
@@ -270,6 +233,9 @@ impl Qwen4Engine {
             offload,
             kv_tier,
         )?;
+        if let Some((combined, cap)) = shared {
+            model.share_staging_budget(combined, cap);
+        }
         if model.active_state_slots() != state_slots
             || model.prefix_state_slots() != prefix_state_slots
         {
@@ -333,9 +299,8 @@ impl Qwen4Engine {
         let mut pool = PagedKvPool::new(stage.num_kv_blocks, plan.block_size, use_prefix_cache);
         pool.set_requires_state_component(use_prefix_cache);
         let prefix_cache = use_prefix_cache.then(|| {
-            let mut cache =
-                HybridPrefixCache::new_state_slots(state_slots as i32, prefix_state_slots)
-                    .with_endpoint_capacity(config.max_sequences);
+            let mut cache = HybridPrefixCache::new_state_slots(prefix_start, prefix_state_slots)
+                .with_endpoint_capacity(config.max_sequences);
             cache.set_eviction_policy(config.radix_eviction_policy);
             cache.set_checkpoint_level(config.hybrid_checkpoints_level);
             cache
@@ -398,140 +363,5 @@ impl Qwen4Engine {
     /// Cumulative tiered KV counters, or `None` when tiered KV is disabled.
     pub fn kv_tier_stats(&self) -> Option<KvTierStats> {
         self.model.kv_tier_stats()
-    }
-}
-
-/// Selects planner KV residency and per-stage block override for Qwen4.
-///
-/// Tiered KV is never charged as resident VRAM and leaves capacity derivation
-/// to the planner's tiered branch unless the caller supplied an explicit
-/// `kv_blocks_override`. Non-tiered devices that report no VRAM keep the
-/// explicit-required-blocks fallback.
-pub(crate) fn qwen4_plan_kv_policy(
-    config: &Qwen4EngineConfig,
-    required_kv_blocks: usize,
-    vram_reported: bool,
-    kv_tier_enabled: bool,
-) -> (bool, Option<usize>) {
-    let kv_cache_resident = !kv_tier_enabled;
-    let kv_blocks_per_stage = match config.kv_blocks_override {
-        Some(blocks) => Some(blocks.max(required_kv_blocks)),
-        None if kv_tier_enabled || vram_reported => None,
-        None => Some(required_kv_blocks),
-    };
-    (kv_cache_resident, kv_blocks_per_stage)
-}
-
-/// Weight bytes charged to the planner for Qwen4 prepared weights.
-///
-/// With routed-expert offload enabled, only the dense/non-routed partition plus
-/// the bounded host-to-device expert cache fits in device memory; the remaining
-/// routed-expert bytes live in the host store and are streamed on demand.
-pub(crate) fn planned_qwen4_weight_bytes(
-    breakdown: Qwen4WeightBreakdown,
-    offload: Option<&Qwen4OffloadConfig>,
-) -> u64 {
-    match offload {
-        Some(config) => {
-            breakdown.dense_weight_bytes
-                + breakdown.expert_weight_bytes.min(config.vram_cache_bytes)
-        }
-        None => breakdown.dense_weight_bytes + breakdown.expert_weight_bytes,
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use crate::qwen4::{Qwen4OffloadConfig, Qwen4WeightBreakdown};
-
-    use super::{planned_qwen4_weight_bytes, qwen4_plan_kv_policy};
-    use crate::engine::Qwen4EngineConfig;
-
-    fn config() -> Qwen4EngineConfig {
-        Qwen4EngineConfig {
-            prefix_state_slots: 0,
-            radix_eviction_policy: Default::default(),
-            hybrid_checkpoints_level: Default::default(),
-            post_load_vram_reserve_bytes: 0,
-            max_context: 1_048_576,
-            max_sequences: 1,
-            block_size: 16,
-            compute_dtype: None,
-            kv_blocks_override: None,
-            dflash2_model_dir: None,
-            prefill_chunk_tokens: 0,
-            runtime: Default::default(),
-        }
-    }
-
-    #[test]
-    fn planned_weight_bytes_charges_dense_plus_bounded_expert_cache() {
-        let breakdown = Qwen4WeightBreakdown {
-            dense_weight_bytes: 1_000,
-            expert_weight_bytes: 9_000,
-        };
-        assert_eq!(planned_qwen4_weight_bytes(breakdown, None), 10_000);
-
-        let capped = Qwen4OffloadConfig {
-            vram_cache_bytes: 2_500,
-            store_dir: None,
-        };
-        assert_eq!(planned_qwen4_weight_bytes(breakdown, Some(&capped)), 3_500);
-
-        let oversized = Qwen4OffloadConfig {
-            vram_cache_bytes: 50_000,
-            store_dir: None,
-        };
-        assert_eq!(
-            planned_qwen4_weight_bytes(breakdown, Some(&oversized)),
-            10_000
-        );
-
-        let zero_cache = Qwen4OffloadConfig {
-            vram_cache_bytes: 0,
-            store_dir: None,
-        };
-        assert_eq!(
-            planned_qwen4_weight_bytes(breakdown, Some(&zero_cache)),
-            1_000
-        );
-    }
-
-    #[test]
-    fn engine_config_accepts_1m_context() {
-        assert!(config().validate_limits().is_ok());
-    }
-
-    #[test]
-    fn kv_policy_disables_vram_kv_charge_for_tiered_config() {
-        let mut value = config();
-        let required = 65_536;
-        assert_eq!(
-            qwen4_plan_kv_policy(&value, required, true, true),
-            (false, None)
-        );
-        assert_eq!(
-            qwen4_plan_kv_policy(&value, required, false, true),
-            (false, None)
-        );
-        assert_eq!(
-            qwen4_plan_kv_policy(&value, required, true, false),
-            (true, None)
-        );
-        assert_eq!(
-            qwen4_plan_kv_policy(&value, required, false, false),
-            (true, Some(required))
-        );
-
-        value.kv_blocks_override = Some(required + 16);
-        assert_eq!(
-            qwen4_plan_kv_policy(&value, required, true, true),
-            (false, Some(required + 16))
-        );
-        value.kv_blocks_override = Some(required - 1);
-        assert_eq!(
-            qwen4_plan_kv_policy(&value, required, true, true),
-            (false, Some(required))
-        );
     }
 }

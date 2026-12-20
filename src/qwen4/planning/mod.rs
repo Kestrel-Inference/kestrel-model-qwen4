@@ -69,7 +69,10 @@ impl Qwen4DeviceEstimate {
 /// Breaks down expected target/draft prepared weights and recurrent state
 /// bytes for load planning. KV cache blocks and forward workspaces are not
 /// included.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub fn estimate_qwen4_device_breakdown(
     config: &Qwen4TextConfig,
     reader: &WeightReader,
@@ -85,6 +88,24 @@ pub fn estimate_qwen4_device_breakdown(
         .ok_or_else(|| ModelError::Config("state slot count overflows usize".to_string()))?;
     let target_weight_bytes =
         estimate_qwen4_weight_bytes(config, reader, options, compute_dtype, max_context)?;
+    estimate_residency(
+        config,
+        compute_dtype,
+        max_context,
+        total_state_slots,
+        draft,
+        target_weight_bytes,
+    )
+}
+
+pub(crate) fn estimate_residency(
+    config: &Qwen4TextConfig,
+    compute_dtype: u32,
+    max_context: usize,
+    total_state_slots: usize,
+    draft: Option<&DraftConfig>,
+    target_weight_bytes: u64,
+) -> Result<Qwen4DeviceEstimate, ModelError> {
     let target_state_bytes =
         estimate_qwen4_state_bytes(config, compute_dtype, max_context, total_state_slots)?;
     let (draft_weight_bytes, draft_state_bytes) = match draft {
@@ -114,7 +135,10 @@ pub fn estimate_qwen4_device_breakdown(
 /// Aggregates prepared target + optional draft weights and active + prefix
 /// state-slot bytes into one expected device-memory total. KV cache blocks and
 /// forward workspaces are excluded.
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 pub fn estimate_qwen4_device_bytes(
     config: &Qwen4TextConfig,
     reader: &WeightReader,

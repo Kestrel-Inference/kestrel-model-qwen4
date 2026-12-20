@@ -14,7 +14,10 @@ use kestrel_engine::{
 use kestrel_model_qwen4::{Qwen4Engine, Qwen4EngineConfig};
 use serde_json::Value;
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 mod dflash2_fixture;
 use dflash2_fixture::{TempDir, draft_spec, resolve_fixture};
 

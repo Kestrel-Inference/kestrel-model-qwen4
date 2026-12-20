@@ -479,7 +479,10 @@ impl Qwen4Engine {
         Ok(())
     }
 
-    #[allow(clippy::too_many_arguments)]
+    #[allow(
+        clippy::too_many_arguments,
+        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
+    )]
     fn sample_and_advance<F>(
         pool: &mut PagedKvPool,
         context: &Context,

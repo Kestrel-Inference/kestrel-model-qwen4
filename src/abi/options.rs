@@ -33,7 +33,8 @@ pub(super) struct BaseCreateConfig<'a> {
 pub(super) fn parse_engine_config(
     base: BaseCreateConfig<'_>,
     options_json: &[u8],
-) -> Result<Qwen4EngineConfig, String> {
+) -> Result<(Qwen4EngineConfig, crate::engine::BackingBudget), String> {
+    let mut budget = crate::engine::BackingBudget::default();
     let options = parse_options_object(options_json)?;
     let mut prefill_chunk_tokens: Option<usize> = None;
     let mut prefix_state_slots: Option<usize> = None;
@@ -73,6 +74,9 @@ pub(super) fn parse_engine_config(
                         .map_err(|error| format!("{key}: {error}"))?,
                 );
             }
+            "tierRamMb" => budget.ram = Some(mib_to_bytes(key, u64_option(key, value)?)?),
+            "tierSsdMb" => budget.ssd = Some(mib_to_bytes(key, u64_option(key, value)?)?),
+            "tierStoreDir" => budget.root = Some(path_option(key, value)?),
             "vramReserveBytes" => {
                 vram_reserve_bytes = Some(u64_option(key, value)?);
             }
@@ -166,25 +170,28 @@ pub(super) fn parse_engine_config(
         None
     };
 
-    Ok(Qwen4EngineConfig {
-        max_context: base.max_context,
-        max_sequences: base.max_sequences,
-        block_size: base.block_size,
-        compute_dtype: base.compute_dtype,
-        kv_blocks_override: base.kv_blocks_override,
-        dflash2_model_dir: resolved_dflash2_model_dir,
-        prefill_chunk_tokens: prefill_chunk_tokens.unwrap_or(DEFAULT_PREFILL_CHUNK_TOKENS),
-        prefix_state_slots: prefix_state_slots.unwrap_or(DEFAULT_PREFIX_STATE_SLOTS),
-        radix_eviction_policy: radix_eviction_policy.unwrap_or_default(),
-        hybrid_checkpoints_level: hybrid_checkpoints_level.unwrap_or_default(),
-        post_load_vram_reserve_bytes: vram_reserve_bytes
-            .unwrap_or(DEFAULT_POST_LOAD_VRAM_RESERVE_BYTES),
-        runtime: Qwen4RuntimeOptions {
-            load_options,
-            tier_configs,
-            dflash2_load_options,
+    Ok((
+        Qwen4EngineConfig {
+            max_context: base.max_context,
+            max_sequences: base.max_sequences,
+            block_size: base.block_size,
+            compute_dtype: base.compute_dtype,
+            kv_blocks_override: base.kv_blocks_override,
+            dflash2_model_dir: resolved_dflash2_model_dir,
+            prefill_chunk_tokens: prefill_chunk_tokens.unwrap_or(DEFAULT_PREFILL_CHUNK_TOKENS),
+            prefix_state_slots: prefix_state_slots.unwrap_or(DEFAULT_PREFIX_STATE_SLOTS),
+            radix_eviction_policy: radix_eviction_policy.unwrap_or_default(),
+            hybrid_checkpoints_level: hybrid_checkpoints_level.unwrap_or_default(),
+            post_load_vram_reserve_bytes: vram_reserve_bytes
+                .unwrap_or(DEFAULT_POST_LOAD_VRAM_RESERVE_BYTES),
+            runtime: Qwen4RuntimeOptions {
+                load_options,
+                tier_configs,
+                dflash2_load_options,
+            },
         },
-    })
+        budget,
+    ))
 }
 
 fn parse_options_object(options_json: &[u8]) -> Result<Map<String, Value>, String> {
@@ -295,7 +302,7 @@ mod tests {
         model_dir: &std::path::Path,
         json: &str,
     ) -> Result<crate::engine::Qwen4EngineConfig, String> {
-        parse_engine_config(base(model_dir), json.as_bytes())
+        parse_engine_config(base(model_dir), json.as_bytes()).map(|pair| pair.0)
     }
 
     #[test]
@@ -326,8 +333,9 @@ mod tests {
         assert!(config.runtime.tier_configs.is_none());
         assert!(config.runtime.dflash2_load_options.is_none());
 
-        let empty =
-            parse_engine_config(base(std::path::Path::new("m")), b"").expect("empty bytes options");
+        let empty = parse_engine_config(base(std::path::Path::new("m")), b"")
+            .expect("empty bytes options")
+            .0;
         assert_eq!(empty, config);
     }
 

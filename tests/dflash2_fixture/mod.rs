@@ -443,7 +443,10 @@ pub(super) fn assert_same(label: &str, spec: &[GenerateOutput], base: &[Generate
     assert_eq!(spec, base, "{label}: DFlash2 output must match baseline");
 }
 
-#[allow(dead_code)]
+#[allow(
+    dead_code,
+    reason = "Each integration binary uses a subset of the shared fixture"
+)]
 pub(super) fn check_q(
     label: &str,
     block: &kestrel_dflash2::DraftBlockProposal,

@@ -3,6 +3,8 @@
 //! Tiered routed-expert execution for Qwen4-MoE offload: device-cached experts
 //! plus pure-Rust quantized host fallback for cache misses.
 
+mod rebalance;
+use rebalance::PoolBudget;
 use std::collections::HashSet;
 use std::path::Path;
 
@@ -79,7 +81,8 @@ struct OffloadScratch {
 /// Mutable host-side runtime state for tiered routed-expert execution.
 pub(crate) struct OffloadRuntime {
     store: HostExpertStore,
-    pool: ExpertPool,
+    pool: Option<ExpertPool>,
+    budget: PoolBudget,
     cache: ExpertCache,
     stats: ExpertOffloadStats,
     scratch: Option<OffloadScratch>,
@@ -195,7 +198,8 @@ impl OffloadRuntime {
             .collect();
         Ok(Self {
             store,
-            pool,
+            pool: Some(pool),
+            budget: PoolBudget::new(layout, slot_bytes, total_experts),
             cache: ExpertCache::new(max_slots),
             stats,
             scratch: None,
@@ -293,7 +297,10 @@ pub(crate) fn validate_offloaded_weights(
     Ok(())
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Keep tensor geometry and allocation policy explicit during loading"
+)]
 fn validate_location(
     location: &MatrixLocation,
     format: MatrixFormat,
@@ -378,6 +385,9 @@ pub(crate) fn run_offloaded_moe(
         layers,
         ..
     } = runtime;
+    let pool = pool
+        .as_ref()
+        .ok_or_else(|| backend_msg("expert pool unavailable"))?;
     let scratch = ensure_scratch(scratch, env.ctx, tokens, top_k, experts)?;
     let OffloadScratch {
         route,
@@ -453,7 +463,7 @@ pub(crate) fn run_offloaded_moe(
                     selected_idx: views.idx,
                     selected_prob: views.prob,
                     expert_slots: dense_view(slots_buf, KESTREL_DTYPE_UINT32, &[experts_u64])?,
-                    pool: &*pool,
+                    pool,
                     shared_gate_up: Some(&moe.shared_gate_up),
                     shared_down: Some(&moe.shared_down),
                     shared_gate_weight: Some(&moe.shared_gate_weight),
@@ -519,14 +529,7 @@ pub(crate) fn run_offloaded_moe(
         prefetch_batch_limit,
         expert_slots_host,
         |requests| {
-            upload::upload_expert_batch(
-                &*pool,
-                env.stream,
-                pool_format,
-                layer_idx,
-                requests,
-                upload,
-            )
+            upload::upload_expert_batch(pool, env.stream, pool_format, layer_idx, requests, upload)
         },
     )?;
     for (dst, &slot) in expert_slots_bytes
@@ -557,7 +560,7 @@ pub(crate) fn run_offloaded_moe(
                 selected_idx: views.idx,
                 selected_prob: views.prob,
                 expert_slots: dense_view(expert_slots, KESTREL_DTYPE_UINT32, &[experts_u64])?,
-                pool: &*pool,
+                pool,
                 shared_gate_up: Some(&moe.shared_gate_up),
                 shared_down: Some(&moe.shared_down),
                 shared_gate_weight: Some(&moe.shared_gate_weight),

@@ -219,7 +219,10 @@ fn seed_layers(experts: usize) -> Vec<LayerResident> {
     layers
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(
+    clippy::too_many_arguments,
+    reason = "Fixtures specify independent tensor shapes and reference inputs"
+)]
 fn populate_sequential(
     layer_idx: usize,
     descriptors: &[OffloadedExpert],

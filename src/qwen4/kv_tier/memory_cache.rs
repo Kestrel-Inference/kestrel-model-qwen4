@@ -91,7 +91,7 @@ impl MemoryPageCache {
         Ok(data)
     }
 
-    #[cfg_attr(not(test), allow(dead_code))]
+    #[cfg(test)]
     pub(super) fn put_page(
         &mut self,
         page_id: u64,
