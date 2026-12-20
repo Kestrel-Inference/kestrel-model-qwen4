@@ -9,6 +9,7 @@
 
 #![deny(unsafe_op_in_unsafe_fn)]
 
+#[cfg(feature = "plugin-abi")]
 mod abi;
 pub mod engine;
 pub mod protocol;
