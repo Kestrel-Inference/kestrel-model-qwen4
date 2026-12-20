@@ -86,9 +86,9 @@ pub(super) fn verify_qpack_file(
     let u64_at = |range: std::ops::Range<usize>| {
         u64::from_le_bytes(header[range].try_into().expect("u64 field"))
     };
-    assert_eq!(&header[..8], b"OCQXPACK");
-    assert_eq!(u32_at(8..12), 3, "pack version");
-    assert_eq!(u32_at(12..16), 2, "pack layout version");
+    assert_eq!(&header[..8], b"KSTRPLK1");
+    assert_eq!(u32_at(8..12), 1, "pack version");
+    assert_eq!(u32_at(12..16), 1, "pack layout version");
     assert_eq!(u32_at(16..20), config.num_hidden_layers as u32);
     assert_eq!(u32_at(20..24), config.num_experts as u32);
     assert_eq!(u64_at(24..32), config.hidden_size as u64);

@@ -196,7 +196,8 @@ fn fresh_pack_descriptors_match_plan_and_reuse_skips_rebuild() {
 }
 
 #[test]
-fn reuse_rebuilds_on_mismatched_fingerprint_geometry_truncation_corruption_and_legacy() {
+fn reuse_rebuilds_on_mismatched_fingerprint_geometry_truncation_corruption_and_mismatched_versions()
+{
     let format = QuantFormat::W4Group32;
     let identity = test_identity(format, 2, 2, 64, 32, [1_u8; 16]);
 
@@ -266,32 +267,32 @@ fn reuse_rebuilds_on_mismatched_fingerprint_geometry_truncation_corruption_and_l
         assert_pack_header_matches(&path, &identity, plan.total_bytes);
     }
 
-    // Legacy v2 pack header with matching magic/format code.
+    // Non-current pack header with matching magic/format code.
     {
-        let temp = TempDir::new("reuse-v2");
+        let temp = TempDir::new("reuse-mismatched-version");
         let dir = &temp.path;
         let _ = build_into_existing(&identity, dir);
         let path = dir.join(PACK_FILE_NAME);
         let mut bytes = fs::read(&path).expect("read pack");
         bytes[8..12].copy_from_slice(&2_u32.to_le_bytes());
-        fs::write(&path, &bytes).expect("write v2 pack");
+        fs::write(&path, &bytes).expect("write mismatched-version pack");
         let rebuilt = build_into_existing(&identity, dir);
-        assert!(!rebuilt.reused(), "legacy v2 pack must rebuild");
+        assert!(!rebuilt.reused(), "mismatched-version pack must rebuild");
         let plan = identity.plan().expect("plan");
         assert_pack_header_matches(&path, &identity, plan.total_bytes);
     }
 
-    // Legacy v1 pack header with matching magic/format code.
+    // Non-current pack header with matching magic/format code.
     {
-        let temp = TempDir::new("reuse-v1");
+        let temp = TempDir::new("reuse-mismatched-layout");
         let dir = &temp.path;
         let _ = build_into_existing(&identity, dir);
         let path = dir.join(PACK_FILE_NAME);
         let mut bytes = fs::read(&path).expect("read pack");
-        bytes[8..12].copy_from_slice(&1_u32.to_le_bytes());
-        fs::write(&path, &bytes).expect("write v1 pack");
+        bytes[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        fs::write(&path, &bytes).expect("write mismatched-version pack");
         let rebuilt = build_into_existing(&identity, dir);
-        assert!(!rebuilt.reused(), "legacy v1 pack must rebuild");
+        assert!(!rebuilt.reused(), "mismatched-version pack must rebuild");
         let plan = identity.plan().expect("plan");
         assert_pack_header_matches(&path, &identity, plan.total_bytes);
     }
@@ -372,7 +373,7 @@ fn qwen4_mini_offload_pack_reuse_matches_first_load_and_skips_rewrite() {
         file.read_exact(&mut header_first)
             .expect("read pack header");
     }
-    assert_eq!(&header_first[..8], b"OCQXPACK");
+    assert_eq!(&header_first[..8], b"KSTRPLK1");
     assert_eq!(
         u32::from_le_bytes(header_first[8..12].try_into().expect("version")),
         PACK_VERSION

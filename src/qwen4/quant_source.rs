@@ -5,7 +5,7 @@
 //! NVFP4 source tensors are loaded directly into backend NVFP4 prepared
 //! weights (data + E4M3 scales, no F32 expansion). FP8 block weights are
 //! streamed row-chunk-wise and either encoded to the compute dtype (Dense
-//! policy) or re-quantized to canonical W8/W4 storage; the V3 backend ABI does
+//! policy) or re-quantized to canonical W8/W4 storage; the Kestrel backend ABI does
 //! not expose a native FP8-block prepared kind.
 
 use kestrel_backend::{PreparedWeight, WeightView};

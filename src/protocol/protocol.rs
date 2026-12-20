@@ -188,7 +188,7 @@ impl ModelProtocol for Qwen4Protocol {
                 .encode_with_special(text, true)
                 .map_err(ProtocolError::from)
         } else {
-            // Preserve the legacy Qwen4 prompt tokenization path: HF tokenizers
+            // Preserve the Qwen4 prompt tokenization path: HF tokenizers
             // encode without added special tokens, while tiktoken tokenizers
             // always parse configured special tokens inside `encode`.
             self.tokenizer.encode(text).map_err(ProtocolError::from)

@@ -6,7 +6,7 @@
 //! group-32 or W8 per-channel data + f16 scales) or native GGUF/MX raw block
 //! bytes (no separate scales). Memory backing keeps the concatenated payload
 //! in a `Vec<u8>`; file backing writes page-aligned segments into a temporary
-//! `experts.qpack.tmp` after a one-page v3 header, then atomically renames it
+//! `experts.qpack.tmp` after a one-page v1 header, then atomically renames it
 //! over `<store_dir>/experts.qpack` on [`HostExpertStore::seal`]. Existing
 //! packs whose header identity/geometry/fingerprint/formats and total file
 //! length match a deterministic layout plan are reopened for reuse.

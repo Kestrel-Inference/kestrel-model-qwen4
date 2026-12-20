@@ -95,7 +95,7 @@ fn malformed_vision_config_fields_are_rejected() {
         .remove("depth");
     assert_config_error(parse(&missing_depth));
 
-    // Unknown-only vision metadata objects keep legacy configs parseable.
+    // Unknown-only vision metadata objects remain parseable.
     let mut unrelated = official_value();
     unrelated["vision_config"] = json!({"anything": [1, 2, 3]});
     assert!(

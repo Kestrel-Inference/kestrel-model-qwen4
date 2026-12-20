@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! Persistent `experts.qpack` v3 header and deterministic layout planning.
+//! Persistent `experts.qpack` v1 header and deterministic layout planning.
 //!
 //! The planner simulates the exact file-backed append sequence used by the
 //! expert loaders (layer -> expert -> gate/up data, optional scales, down
@@ -20,9 +20,9 @@ use crate::qwen4::config::Qwen4TextConfig;
 
 pub(crate) const PACK_FILE_NAME: &str = "experts.qpack";
 pub(crate) const PACK_TEMP_FILE_NAME: &str = "experts.qpack.tmp";
-pub(crate) const PACK_MAGIC: &[u8; 8] = b"OCQXPACK";
-pub(crate) const PACK_VERSION: u32 = 3;
-pub(crate) const PACK_LAYOUT_VERSION: u32 = 2;
+pub(crate) const PACK_MAGIC: &[u8; 8] = b"KSTRPLK1";
+pub(crate) const PACK_VERSION: u32 = 1;
+pub(crate) const PACK_LAYOUT_VERSION: u32 = 1;
 pub(crate) const PAGE_BYTES: u64 = 4096;
 pub(crate) const PACK_HEADER_BYTES: u64 = PAGE_BYTES;
 
@@ -44,7 +44,7 @@ const HEADER_BYTES_USIZE: usize = PACK_HEADER_BYTES as usize;
 const MAX_LAYER_FORMATS: usize =
     (HEADER_BYTES_USIZE - LAYER_FORMATS_START) / LAYER_FORMAT_ENTRY_BYTES;
 
-/// Identity fields persisted in an `experts.qpack` v3 header. A pack is
+/// Identity fields persisted in an `experts.qpack` v1 header. A pack is
 /// reusable only when all of these match the current model source/config.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PackIdentity {
@@ -307,7 +307,7 @@ pub(crate) struct PackPlan {
     pub total_bytes: u64,
 }
 
-/// Parsed/encoded v3 pack header.
+/// Parsed/encoded v1 pack header.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct PackHeader {
     pub identity: PackIdentity,
@@ -538,7 +538,7 @@ mod tests {
     }
 
     #[test]
-    fn header_roundtrips_and_rejects_legacy_or_corrupt_headers() {
+    fn header_roundtrips_and_rejects_non_current_or_corrupt_headers() {
         let id = identity(
             QuantFormat::W4Group32,
             2,
@@ -549,20 +549,23 @@ mod tests {
         let bytes = header.encode().expect("encode");
         assert_eq!(bytes.len(), HEADER_BYTES_USIZE);
         assert_eq!(&bytes[..8], PACK_MAGIC);
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 3);
+        assert_eq!(
+            u32::from_le_bytes(bytes[8..12].try_into().unwrap()),
+            PACK_VERSION
+        );
         assert_eq!(
             u32::from_le_bytes(bytes[12..16].try_into().unwrap()),
             PACK_LAYOUT_VERSION
         );
         assert_eq!(PackHeader::decode(&bytes).expect("decode"), header);
 
-        let mut legacy = bytes.clone();
-        legacy[8..12].copy_from_slice(&2_u32.to_le_bytes());
-        assert!(PackHeader::decode(&legacy).is_err());
+        let mut mismatched = bytes.clone();
+        mismatched[8..12].copy_from_slice(&2_u32.to_le_bytes());
+        assert!(PackHeader::decode(&mismatched).is_err());
 
-        let mut legacy_layout = bytes.clone();
-        legacy_layout[12..16].copy_from_slice(&1_u32.to_le_bytes());
-        assert!(PackHeader::decode(&legacy_layout).is_err());
+        let mut mismatched_layout = bytes.clone();
+        mismatched_layout[12..16].copy_from_slice(&2_u32.to_le_bytes());
+        assert!(PackHeader::decode(&mismatched_layout).is_err());
 
         let mut corrupt = bytes.clone();
         corrupt[100] = 1;

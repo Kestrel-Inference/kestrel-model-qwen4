@@ -3,7 +3,7 @@
 //! Qwen4 streaming output parser implementing the Model Package ABI v1.0
 //! output-parser contract.
 //!
-//! The parser mirrors the legacy serve stream pipeline: incremental decoding
+//! The parser mirrors the serve stream pipeline: incremental decoding
 //! with stop-token/stop-string handling, `<think>` reasoning splitting, and
 //! the Qwen4 streaming tool-call detector. Unary responses push all tokens in
 //! one call and aggregate the ordered events.

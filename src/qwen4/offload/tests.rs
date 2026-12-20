@@ -295,7 +295,7 @@ fn assert_store_pair(format: QuantFormat, label: &str) {
     file_store.seal().expect("seal file pack");
     assert!(!temp.path.join("experts.qpack.tmp").exists());
     let on_disk = std::fs::read(&path).expect("read pack");
-    assert_eq!(&on_disk[..8], b"OCQXPACK");
+    assert_eq!(&on_disk[..8], b"KSTRPLK1");
     assert_eq!(
         u32::from_le_bytes(on_disk[8..12].try_into().expect("version")),
         PACK_VERSION
