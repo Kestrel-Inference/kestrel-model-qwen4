@@ -6,21 +6,22 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use kestrel_backend_abi::{KESTREL_DTYPE_F16, KESTREL_DTYPE_F32};
-use kestrel_dflash2::DraftConfig;
+use kestrel_dflash2::{
+    DraftConfig, DraftDenseQuant, DraftLoadOptions, DraftRuntimeError, estimate_state_bytes,
+    estimate_state_slot_bytes, estimate_weight_bytes,
+};
 use kestrel_weights::{WeightReader, quantize_w4_group32, quantize_w8_per_channel};
 
 use crate::ModelError;
 use crate::qwen4::{
-    DFlash2LoadOptions, Qwen4LoadOptions, Qwen4TextConfig, Qwen4WeightQuant, expected_tensors,
+    DraftPlan, Qwen4LoadOptions, Qwen4TextConfig, Qwen4WeightQuant, expected_tensors,
 };
 
 use super::super::state::SlotStateLayout;
-use super::weights::prepared_matrix_bytes;
+use super::weights_helpers::prepared_matrix_bytes;
 use super::{
-    estimate_dflash2_state_bytes, estimate_dflash2_state_slot_bytes, estimate_dflash2_weight_bytes,
-    estimate_dflash2_weight_bytes_with_options, estimate_qwen4_device_breakdown,
-    estimate_qwen4_device_bytes, estimate_qwen4_state_bytes, estimate_qwen4_state_slot_bytes,
-    estimate_qwen4_weight_bytes,
+    estimate_qwen4_state_bytes, estimate_qwen4_state_slot_bytes, estimate_qwen4_weight_bytes,
+    estimate_residency,
 };
 
 mod breakdown;
@@ -455,29 +456,27 @@ fn state_slot_estimate_matches_layout_and_config_formulas() {
 #[test]
 fn dflash2_weight_and_ring_slot_estimates_match_known_values() {
     let config = tiny_draft_config();
-    let dense = DFlash2LoadOptions::new(Qwen4WeightQuant::Dense);
-    let w8 = DFlash2LoadOptions::new(Qwen4WeightQuant::W8PerChannel);
-    let w4 = DFlash2LoadOptions::new(Qwen4WeightQuant::W4Group32);
-    let dense_f32 = estimate_dflash2_weight_bytes_with_options(&config, KESTREL_DTYPE_F32, dense)
-        .expect("draft dense f32 weights");
+    let dense = DraftLoadOptions::new(DraftDenseQuant::Native);
+    let w8 = DraftLoadOptions::new(DraftDenseQuant::W8);
+    let w4 = DraftLoadOptions::new(DraftDenseQuant::W4);
+    let dense_f32 =
+        estimate_weight_bytes(&config, KESTREL_DTYPE_F32, dense).expect("draft dense f32 weights");
     assert_eq!(dense_f32, 8_720 * 4);
     assert_eq!(
-        estimate_dflash2_weight_bytes_with_options(&config, KESTREL_DTYPE_F16, dense)
-            .expect("draft dense f16 weights"),
+        estimate_weight_bytes(&config, KESTREL_DTYPE_F16, dense).expect("draft dense f16 weights"),
         8_320 * 4 + 400 * 2,
         "dense draft matrices stay F32 while norm/kernel buffers use compute dtype"
     );
-    let w8_f32 = estimate_dflash2_weight_bytes_with_options(&config, KESTREL_DTYPE_F32, w8)
-        .expect("draft w8 f32 weights");
+    let w8_f32 =
+        estimate_weight_bytes(&config, KESTREL_DTYPE_F32, w8).expect("draft w8 f32 weights");
     assert_eq!(w8_f32, 10_344 + 400 * 4);
     assert_eq!(
-        estimate_dflash2_weight_bytes_with_options(&config, KESTREL_DTYPE_F16, w8)
-            .expect("draft w8 f16 weights"),
+        estimate_weight_bytes(&config, KESTREL_DTYPE_F16, w8).expect("draft w8 f16 weights"),
         10_344 + 400 * 2,
         "W8 matrices keep compact storage while buffers use compute dtype"
     );
-    let w4_f32 = estimate_dflash2_weight_bytes_with_options(&config, KESTREL_DTYPE_F32, w4)
-        .expect("draft w4 f32 weights");
+    let w4_f32 =
+        estimate_weight_bytes(&config, KESTREL_DTYPE_F32, w4).expect("draft w4 f32 weights");
     assert_eq!(w4_f32, 6_440 + 400 * 4);
     assert!(
         w4_f32 < w8_f32 && w8_f32 < dense_f32,
@@ -486,23 +485,20 @@ fn dflash2_weight_and_ring_slot_estimates_match_known_values() {
     let mut incompatible_w4 = tiny_draft_config();
     incompatible_w4.intermediate_size = 30;
     assert!(matches!(
-        estimate_dflash2_weight_bytes_with_options(&incompatible_w4, KESTREL_DTYPE_F32, w4),
-        Err(ModelError::Unsupported(_))
+        estimate_weight_bytes(&incompatible_w4, KESTREL_DTYPE_F32, w4),
+        Err(DraftRuntimeError::Unsupported(_))
     ));
-    if std::env::var_os("KESTREL_DFLASH2_DENSE_QUANT").is_none() {
-        assert_eq!(
-            estimate_dflash2_weight_bytes(&config, KESTREL_DTYPE_F32)
-                .expect("default draft weights"),
-            w8_f32,
-            "default planner policy matches the loader's W8 default"
-        );
-    }
     assert_eq!(
-        estimate_dflash2_state_slot_bytes(&config, KESTREL_DTYPE_F32).expect("draft f32 slot"),
+        estimate_weight_bytes(&config, KESTREL_DTYPE_F32, DraftLoadOptions::default())
+            .expect("default draft weights"),
+        w8_f32
+    );
+    assert_eq!(
+        estimate_state_slot_bytes(&config, KESTREL_DTYPE_F32).expect("draft f32 slot"),
         2 * 48 * 2 * 8 * 4
     );
     assert_eq!(
-        estimate_dflash2_state_bytes(&config, KESTREL_DTYPE_F16, 5).expect("draft f16 slots"),
+        estimate_state_bytes(&config, KESTREL_DTYPE_F16, 5).expect("draft f16 slots"),
         2 * 48 * 2 * 8 * 2 * 5
     );
 }
@@ -513,17 +509,11 @@ fn aggregate_device_bytes_breakdown_sums_target_and_draft_parts() {
     let temp = TempDir::new("kestrel-planning-aggregate");
     let reader = synthetic_reader(&config, &temp);
     let options = Qwen4LoadOptions::default();
-    let breakdown = estimate_qwen4_device_breakdown(
-        &config,
-        &reader,
-        options,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        2,
-        3,
-        None,
-    )
-    .expect("target breakdown");
+    let weights =
+        estimate_qwen4_weight_bytes(&config, &reader, options, KESTREL_DTYPE_F32, MAX_CONTEXT)
+            .expect("target weight estimate");
+    let breakdown = estimate_residency(&config, KESTREL_DTYPE_F32, MAX_CONTEXT, 5, None, weights)
+        .expect("target breakdown");
     assert_eq!(
         breakdown.target_weight_bytes,
         estimate_qwen4_weight_bytes(&config, &reader, options, KESTREL_DTYPE_F32, MAX_CONTEXT)
@@ -538,40 +528,34 @@ fn aggregate_device_bytes_breakdown_sums_target_and_draft_parts() {
         breakdown.total_device_bytes(),
         breakdown.target_weight_bytes + breakdown.target_state_bytes
     );
-    assert_eq!(
-        estimate_qwen4_device_bytes(
-            &config,
-            &reader,
-            options,
-            KESTREL_DTYPE_F32,
-            MAX_CONTEXT,
-            2,
-            3,
-            None,
-        )
-        .expect("aggregate target"),
-        breakdown.total_device_bytes()
-    );
-
-    let draft = tiny_draft_config();
-    let with_draft = estimate_qwen4_device_breakdown(
+    assert_eq!(breakdown.draft_workspace_bytes, 0);
+    let plan = DraftPlan {
+        config: tiny_draft_config(),
+        options: DraftLoadOptions::new(DraftDenseQuant::Native),
+    };
+    let with_draft = estimate_residency(
         &config,
-        &reader,
-        options,
         KESTREL_DTYPE_F32,
         MAX_CONTEXT,
-        2,
-        3,
-        Some(&draft),
+        5,
+        Some(&plan),
+        weights,
     )
     .expect("draft breakdown");
+    let draft = &plan.config;
+    assert_eq!(
+        with_draft.draft_workspace_bytes,
+        kestrel_dflash2::estimate_workspace_bytes(draft, KESTREL_DTYPE_F32, MAX_CONTEXT)
+            .expect("draft workspace")
+    );
+    assert!(with_draft.draft_workspace_bytes > 0);
     assert_eq!(
         with_draft.draft_weight_bytes,
-        estimate_dflash2_weight_bytes(&draft, KESTREL_DTYPE_F32).expect("draft weights")
+        estimate_weight_bytes(draft, KESTREL_DTYPE_F32, plan.options).expect("draft weights")
     );
     assert_eq!(
         with_draft.draft_state_bytes,
-        estimate_dflash2_state_bytes(&draft, KESTREL_DTYPE_F32, 5).expect("draft state")
+        estimate_state_bytes(draft, KESTREL_DTYPE_F32, 5).expect("draft state")
     );
     assert_eq!(
         with_draft.total_device_bytes(),
@@ -579,6 +563,7 @@ fn aggregate_device_bytes_breakdown_sums_target_and_draft_parts() {
             + with_draft.target_state_bytes
             + with_draft.draft_weight_bytes
             + with_draft.draft_state_bytes
+            + with_draft.draft_workspace_bytes
     );
 }
 
@@ -597,17 +582,9 @@ fn mini_checkpoint_estimate_is_sane_when_env_is_set() {
             .expect("mini weight estimate");
     let slot = estimate_qwen4_state_slot_bytes(&config, KESTREL_DTYPE_F32, MAX_CONTEXT)
         .expect("mini state slot estimate");
-    let total = estimate_qwen4_device_bytes(
-        &config,
-        &reader,
-        options,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        2,
-        4,
-        None,
-    )
-    .expect("mini total estimate");
+    let total = estimate_residency(&config, KESTREL_DTYPE_F32, MAX_CONTEXT, 6, None, weights)
+        .expect("mini total estimate")
+        .total_device_bytes();
     println!("mini estimates: weights={weights} slot={slot} total(2+4 slots)={total}");
     assert!(
         weights > 300_000_000,

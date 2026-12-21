@@ -310,7 +310,7 @@ pub(super) fn stage_and_attend(
                                 meta_base,
                             )
                             .map_err(backend_error)?,
-                            softmax_scale: (1.0 / (head_dim as f64).sqrt()) as f32,
+                            softmax_scale: crate::qwen4::helpers::attention_scale(head_dim)?,
                             num_q_heads: dim_u32(num_q_heads, "num_attention_heads")?,
                             num_kv_heads: dim_u32(num_kv_heads, "num_key_value_heads")?,
                             head_dim: dim_u32(head_dim, "head_dim")?,

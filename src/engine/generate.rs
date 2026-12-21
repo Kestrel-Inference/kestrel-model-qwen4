@@ -207,7 +207,7 @@ impl Qwen4Engine {
             && let Err(error) = draft.reset_slot(state_slot)
         {
             self.pool.free_sequence(seq_id);
-            return Err(EngineError::Model(error));
+            return Err(super::draft::runtime_error(error));
         }
         prefill.token_ids.extend_from_slice(&request.prompt);
         prefill.positions.extend(0..prompt_len_u32);

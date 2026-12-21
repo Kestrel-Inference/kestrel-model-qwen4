@@ -20,11 +20,12 @@ use super::options::Qwen4LoadOptions;
 use super::rollback::{self, RollbackState};
 use super::state::{LoadSettings, Qwen4Weights};
 use super::state_copy;
-use super::taps::{Qwen4Taps, TapCapture};
+use super::taps::TapCapture;
 use super::vision::{VisionEncodeOutput, VisionRuntime, load_vision_weights};
 use super::workspace::{Workspace, workspace_needs_growth};
 use crate::ModelError;
 use crate::validate::compute_elem_size;
+use kestrel_dflash2::DraftTaps;
 
 mod input;
 pub use input::{Qwen4ForwardExtras, Qwen4ForwardInput, Qwen4MediaScatter, Qwen4MropeInput};
@@ -83,208 +84,62 @@ pub struct Qwen4Model {
     pub(super) vision: Option<VisionRuntime>,
 }
 
+/// All placement decisions are explicit before the first allocation.
+pub struct Qwen4LoadConfig {
+    pub compute_dtype: u32,
+    pub max_context: usize,
+    pub block_size: usize,
+    pub num_kv_blocks: usize,
+    pub active_state_slots: usize,
+    pub prefix_state_slots: usize,
+    pub options: Qwen4LoadOptions,
+    pub offload: Option<Qwen4OffloadConfig>,
+    pub kv_tier: Option<Qwen4KvTierConfig>,
+}
+
+impl Qwen4LoadConfig {
+    fn validate(&self, config: &Qwen4TextConfig) -> Result<usize, ModelError> {
+        for (name, value) in [
+            ("max_context", self.max_context),
+            ("block_size", self.block_size),
+            ("num_kv_blocks", self.num_kv_blocks),
+            ("state_slots", self.active_state_slots),
+        ] {
+            if value == 0 {
+                return Err(ModelError::Config(format!(
+                    "{name} must be positive, got 0"
+                )));
+            }
+        }
+        let max_context = self.max_context;
+        if max_context > config.max_position_embeddings {
+            return Err(ModelError::Unsupported(format!(
+                "max_context {max_context} exceeds max_position_embeddings {}",
+                config.max_position_embeddings
+            )));
+        }
+        if self.kv_tier.is_some() && !config.qsa_enabled(max_context) {
+            return Err(ModelError::Unsupported(format!(
+                "Qwen4 KV tier requires QSA attention: max_context {max_context} must exceed indexer selected width {}",
+                config.indexer_selected_width()
+            )));
+        }
+        self.active_state_slots
+            .checked_add(self.prefix_state_slots)
+            .ok_or_else(|| ModelError::Config("state slot count overflows usize".into()))
+    }
+}
+
 impl Qwen4Model {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
     pub fn load(
         ctx: &Context,
         stream: &Stream,
         config: Qwen4TextConfig,
         reader: &WeightReader,
-        compute_dtype: u32,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        state_slots: usize,
+        placement: Qwen4LoadConfig,
     ) -> Result<Self, ModelError> {
-        let options = Qwen4LoadOptions::for_reader(reader).with_env_overrides()?;
-        Self::load_with_options(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            max_context,
-            block_size,
-            num_kv_blocks,
-            state_slots,
-            options,
-        )
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load_with_options(
-        ctx: &Context,
-        stream: &Stream,
-        config: Qwen4TextConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        state_slots: usize,
-        options: Qwen4LoadOptions,
-    ) -> Result<Self, ModelError> {
-        Self::load_with_slots(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            max_context,
-            block_size,
-            num_kv_blocks,
-            state_slots,
-            0,
-            options,
-            None,
-            None,
-        )
-    }
-
-    /// Loads a model with `active_state_slots` request-visible state slots
-    /// and no extra prefix snapshot slots.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load_with_options_and_offload(
-        ctx: &Context,
-        stream: &Stream,
-        config: Qwen4TextConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        state_slots: usize,
-        options: Qwen4LoadOptions,
-        offload: Option<Qwen4OffloadConfig>,
-    ) -> Result<Self, ModelError> {
-        Self::load_with_slots(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            max_context,
-            block_size,
-            num_kv_blocks,
-            state_slots,
-            0,
-            options,
-            offload,
-            None,
-        )
-    }
-
-    /// Loads a model with `active_state_slots` request-visible state slots
-    /// plus `prefix_state_slots` additional slots that can hold cached prefix
-    /// snapshots via [`Self::copy_state_slot`].
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load_with_prefix_slots(
-        ctx: &Context,
-        stream: &Stream,
-        config: Qwen4TextConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        active_state_slots: usize,
-        prefix_state_slots: usize,
-    ) -> Result<Self, ModelError> {
-        let options = Qwen4LoadOptions::for_reader(reader).with_env_overrides()?;
-        Self::load_with_slots(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            max_context,
-            block_size,
-            num_kv_blocks,
-            active_state_slots,
-            prefix_state_slots,
-            options,
-            None,
-            None,
-        )
-    }
-
-    /// Loads a model with `active_state_slots` request-visible state slots,
-    /// `prefix_state_slots` prefix snapshot slots, explicit load options, and
-    /// optional tiered routed-expert offload configuration.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load_with_prefix_slots_and_offload(
-        ctx: &Context,
-        stream: &Stream,
-        config: Qwen4TextConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        active_state_slots: usize,
-        prefix_state_slots: usize,
-        options: Qwen4LoadOptions,
-        offload: Option<Qwen4OffloadConfig>,
-    ) -> Result<Self, ModelError> {
-        Self::load_with_slots(
-            ctx,
-            stream,
-            config,
-            reader,
-            compute_dtype,
-            max_context,
-            block_size,
-            num_kv_blocks,
-            active_state_slots,
-            prefix_state_slots,
-            options,
-            offload,
-            None,
-        )
-    }
-
-    /// Loads a model with request-visible and prefix state slots, explicit
-    /// load options, optional routed-expert offload, and optional host-tiered
-    /// full-attention KV storage.
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    pub fn load_with_prefix_slots_offload_and_kv_tier(
-        ctx: &Context,
-        stream: &Stream,
-        config: Qwen4TextConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        active_state_slots: usize,
-        prefix_state_slots: usize,
-        options: Qwen4LoadOptions,
-        offload: Option<Qwen4OffloadConfig>,
-        kv_tier: Option<Qwen4KvTierConfig>,
-    ) -> Result<Self, ModelError> {
-        Self::load_with_slots(
-            ctx,
-            stream,
-            config,
-            reader,
+        let total_state_slots = placement.validate(&config)?;
+        let Qwen4LoadConfig {
             compute_dtype,
             max_context,
             block_size,
@@ -294,64 +149,7 @@ impl Qwen4Model {
             options,
             offload,
             kv_tier,
-        )
-    }
-
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    fn load_with_slots(
-        ctx: &Context,
-        stream: &Stream,
-        config: Qwen4TextConfig,
-        reader: &WeightReader,
-        compute_dtype: u32,
-        max_context: usize,
-        block_size: usize,
-        num_kv_blocks: usize,
-        active_state_slots: usize,
-        prefix_state_slots: usize,
-        options: Qwen4LoadOptions,
-        offload: Option<Qwen4OffloadConfig>,
-        kv_tier: Option<Qwen4KvTierConfig>,
-    ) -> Result<Self, ModelError> {
-        if max_context == 0 {
-            return Err(ModelError::Config(
-                "max_context must be positive, got 0".to_string(),
-            ));
-        }
-        if block_size == 0 {
-            return Err(ModelError::Config(
-                "block_size must be positive, got 0".to_string(),
-            ));
-        }
-        if num_kv_blocks == 0 {
-            return Err(ModelError::Config(
-                "num_kv_blocks must be positive, got 0".to_string(),
-            ));
-        }
-        if active_state_slots == 0 {
-            return Err(ModelError::Config(
-                "state_slots must be positive, got 0".to_string(),
-            ));
-        }
-        let total_state_slots = active_state_slots
-            .checked_add(prefix_state_slots)
-            .ok_or_else(|| ModelError::Config("state slot count overflows usize".to_string()))?;
-        if max_context > config.max_position_embeddings {
-            return Err(ModelError::Unsupported(format!(
-                "max_context {max_context} exceeds max_position_embeddings {}",
-                config.max_position_embeddings
-            )));
-        }
-        if kv_tier.is_some() && !config.qsa_enabled(max_context) {
-            return Err(ModelError::Unsupported(format!(
-                "Qwen4 KV tier requires QSA attention: max_context {max_context} must exceed \
-                 indexer selected width {}",
-                config.indexer_selected_width()
-            )));
-        }
+        } = placement;
         let elem_size = compute_elem_size(compute_dtype)?;
         let qwen4_ops = Qwen4Ops::from_context(ctx).map_err(|error| {
             ModelError::Backend(format!(
@@ -377,33 +175,7 @@ impl Qwen4Model {
             )?),
             None => None,
         };
-        let kv_tier_enabled = kv_tier_runtime.is_some();
-        let (weights, offload_runtime, offload_store_reused) = if let Some(offload_config) = offload
-        {
-            let format = super::offload::routed_format(options.experts, &config, reader)?;
-            let store_dir = offload_config.prepare_store_dir()?;
-            let load_target = OffloadLoad::open(format, &config, reader, store_dir)?;
-            let weights = {
-                let settings = LoadSettings {
-                    config: &config,
-                    options,
-                    compute_dtype,
-                    elem_size,
-                    max_context,
-                    block_size,
-                    num_kv_blocks,
-                    total_state_slots,
-                    offload: Some(&load_target),
-                    kv_tier_enabled,
-                };
-                load::load_weights(ctx, stream, reader, &settings)?
-            };
-            let store_reused = load_target.reused();
-            let store = load_target.into_store()?;
-            let runtime = OffloadRuntime::new(ctx, &config, &offload_config, format, store)?;
-            validate_offloaded_weights(&weights, &config, &runtime)?;
-            (weights, Some(runtime), store_reused)
-        } else {
+        let load_weights = |offload| {
             let settings = LoadSettings {
                 config: &config,
                 options,
@@ -413,11 +185,24 @@ impl Qwen4Model {
                 block_size,
                 num_kv_blocks,
                 total_state_slots,
-                offload: None,
-                kv_tier_enabled,
+                offload,
+                kv_tier_enabled: kv_tier_runtime.is_some(),
             };
-            let weights = load::load_weights(ctx, stream, reader, &settings)?;
-            (weights, None, false)
+            load::load_weights(ctx, stream, reader, &settings)
+        };
+        let (weights, offload_runtime, offload_store_reused) = if let Some(offload_config) = offload
+        {
+            let format = super::offload::routed_format(options.experts, &config, reader)?;
+            let store_dir = offload_config.prepare_store_dir()?;
+            let load_target = OffloadLoad::open(format, &config, reader, store_dir)?;
+            let weights = load_weights(Some(&load_target))?;
+            let store_reused = load_target.reused();
+            let store = load_target.into_store()?;
+            let runtime = OffloadRuntime::new(ctx, &config, &offload_config, format, store)?;
+            validate_offloaded_weights(&weights, &config, &runtime)?;
+            (weights, Some(runtime), store_reused)
+        } else {
+            (load_weights(None)?, None, false)
         };
         let vision = match config.vision.as_ref() {
             Some(vision_config) => {
@@ -702,14 +487,14 @@ impl Qwen4Model {
     /// `forward_last_logits`) and tap slot `i` corresponds to `layers[i]`.
     /// Returns `None` when tap capture is disabled or no forward has completed
     /// since it was enabled.
-    pub fn last_taps(&self) -> Option<Qwen4Taps<'_>> {
+    pub fn last_taps(&self) -> Option<DraftTaps<'_>> {
         let capture = self.tap_capture.as_ref()?;
         let workspace = self.workspace.as_ref()?;
         let taps = workspace.taps.as_ref()?;
         if taps.rows == 0 || taps.layers != capture.layers {
             return None;
         }
-        Some(Qwen4Taps {
+        Some(DraftTaps {
             buffer: &taps.buffer,
             dtype: self.compute_dtype,
             num_taps: taps.layers.len(),

@@ -36,13 +36,6 @@ const F16_QUIET_NAN_BITS: u16 = 0x7e00;
 const BF16_QUIET_NAN_BIT: u16 = 0x0040;
 const BF16_ROUND_BIAS: u32 = 0x7fff;
 
-const E4M3_SIGN_MASK: u8 = 0x80;
-const E4M3_EXP_BIAS: i32 = 7;
-const E4M3_MANTISSA_BITS: u32 = 3;
-const E4M3_MAX_EXP: u8 = 0x0f;
-const E4M3_MIN_NORMAL_EXP: i32 = 1 - E4M3_EXP_BIAS;
-const E4M3_NAN_FRAC: u32 = 0x07;
-
 fn compute_dtype_elem_size(dtype: u32) -> Result<usize, ModelError> {
     match dtype {
         KESTREL_DTYPE_F32 => Ok(4),
@@ -116,7 +109,7 @@ pub(super) fn decode_row(
             })?;
             let scale = decode_f16_scale(scale_bytes)?;
             for &byte in data {
-                values.push(decode_e4m3(byte) * scale);
+                values.push(kestrel_weights::fp8_e4m3_to_f32(byte) * scale);
             }
         }
         Qwen4KvQuant::W4 => {
@@ -193,7 +186,7 @@ fn encode_compute_values(values: &[f32], dtype: u32, out: &mut [u8]) -> Result<(
         KESTREL_DTYPE_F16 => {
             let (chunks, _) = out.as_chunks_mut::<2>();
             for (chunk, &value) in chunks.iter_mut().zip(values) {
-                chunk.copy_from_slice(&f32_to_f16_bits(value).to_ne_bytes());
+                chunk.copy_from_slice(&f32_to_f16_bits(value)?.to_ne_bytes());
             }
         }
         KESTREL_DTYPE_BF16 => {
@@ -236,7 +229,7 @@ fn f16_bits_to_f32(bits: u16) -> f32 {
     f32::from_bits(sign | exp32 | (frac << F16_DISCARDED_BITS))
 }
 
-fn f32_to_f16_bits(value: f32) -> u16 {
+fn f32_to_f16_bits(value: f32) -> Result<u16, ModelError> {
     let bits = value.to_bits();
     let sign = ((bits >> 16) & F16_SIGN_MASK) as u16;
     let exp_bits = (bits >> F32_SIGNIFICAND_BITS) & F32_EXP_MASK;
@@ -244,35 +237,39 @@ fn f32_to_f16_bits(value: f32) -> u16 {
 
     if exp_bits == F32_EXP_MASK {
         if frac == 0 {
-            return sign | F16_INF_BITS;
+            return Ok(sign | F16_INF_BITS);
         }
         let payload = (frac >> F16_DISCARDED_BITS) as u16;
-        return sign | F16_QUIET_NAN_BITS | payload;
+        return Ok(sign | F16_QUIET_NAN_BITS | payload);
     }
     if exp_bits == 0 {
-        return sign;
+        return Ok(sign);
     }
     let unbiased_exp = exp_bits as i32 - F32_EXP_BIAS;
     if unbiased_exp > F16_MAX_EXP {
-        return sign | F16_INF_BITS;
+        return Ok(sign | F16_INF_BITS);
     }
-    if unbiased_exp >= F16_MIN_NORMAL_EXP {
-        return sign | round_f16_normal(frac, unbiased_exp);
-    }
-    sign | round_f16_subnormal(frac, unbiased_exp)
+    let magnitude = if unbiased_exp >= F16_MIN_NORMAL_EXP {
+        round_f16_normal(frac, unbiased_exp)
+    } else {
+        round_f16_subnormal(frac, unbiased_exp)
+    };
+    let bits = u16::try_from(magnitude)
+        .map_err(|_| ModelError::Backend("rounded KV value exceeds F16 storage".into()))?;
+    Ok(sign | bits)
 }
 
-fn round_f16_normal(frac: u32, unbiased_exp: i32) -> u16 {
+fn round_f16_normal(frac: u32, unbiased_exp: i32) -> u32 {
     let exp_field = (unbiased_exp + F16_EXP_BIAS) as u32;
     let mut half = (exp_field << F16_FRAC_BITS) | (frac >> F16_DISCARDED_BITS);
     let rem = frac & F16_ROUND_MASK;
     if rem > F16_ROUND_BIT || (rem == F16_ROUND_BIT && (half & 1) == 1) {
         half += 1;
     }
-    half as u16
+    half
 }
 
-fn round_f16_subnormal(frac: u32, unbiased_exp: i32) -> u16 {
+fn round_f16_subnormal(frac: u32, unbiased_exp: i32) -> u32 {
     let shift = (-unbiased_exp - 1) as u32;
     if shift >= u32::BITS {
         return 0;
@@ -285,7 +282,7 @@ fn round_f16_subnormal(frac: u32, unbiased_exp: i32) -> u16 {
     if rem > half || (rem == half && (truncated & 1) == 1) {
         rounded += 1;
     }
-    rounded as u16
+    rounded
 }
 
 fn f32_to_bf16_bits(value: f32) -> u16 {
@@ -299,46 +296,6 @@ fn f32_to_bf16_bits(value: f32) -> u16 {
     ((bits + rounding_bias) >> 16) as u16
 }
 
-fn decode_e4m3(byte: u8) -> f32 {
-    let sign = u32::from(byte & E4M3_SIGN_MASK) << 24;
-    let exp = (byte >> 3) & E4M3_MAX_EXP;
-    let frac = u32::from(byte & 0x07);
-    if exp == 0 {
-        if frac == 0 {
-            return f32::from_bits(sign);
-        }
-        return decode_fp8_subnormal(sign, frac, E4M3_MANTISSA_BITS, E4M3_MIN_NORMAL_EXP);
-    }
-    if exp == E4M3_MAX_EXP && frac == E4M3_NAN_FRAC {
-        return f32::from_bits(sign | F32_NAN_BASE_BITS);
-    }
-    decode_fp8_normal(
-        sign,
-        frac,
-        E4M3_MANTISSA_BITS,
-        i32::from(exp) - E4M3_EXP_BIAS,
-    )
-}
-
-fn decode_fp8_normal(sign: u32, frac: u32, mantissa_bits: u32, unbiased_exp: i32) -> f32 {
-    let exp_bits = ((unbiased_exp + F32_EXP_BIAS) as u32) << 23;
-    let frac_bits = frac << (23 - mantissa_bits);
-    f32::from_bits(sign | exp_bits | frac_bits)
-}
-
-fn decode_fp8_subnormal(sign: u32, frac: u32, mantissa_bits: u32, min_normal_exp: i32) -> f32 {
-    let implicit_bit = 1u32 << mantissa_bits;
-    let mut mantissa = frac;
-    let mut unbiased_exp = min_normal_exp;
-    while (mantissa & implicit_bit) == 0 {
-        mantissa <<= 1;
-        unbiased_exp -= 1;
-    }
-    let exp_bits = ((unbiased_exp + F32_EXP_BIAS) as u32) << 23;
-    let frac_bits = (mantissa & (implicit_bit - 1)) << (23 - mantissa_bits);
-    f32::from_bits(sign | exp_bits | frac_bits)
-}
-
 #[cfg(test)]
 mod tests {
     use kestrel_backend_abi::{
@@ -347,12 +304,11 @@ mod tests {
     use kestrel_weights::{decode_to_f32, encode_f32_values};
 
     use super::{
-        Qwen4KvQuant, decode_e4m3, encode_compute_values, f16_bits_to_f32, f32_to_bf16_bits,
-        f32_to_f16_bits,
+        Qwen4KvQuant, encode_compute_values, f16_bits_to_f32, f32_to_bf16_bits, f32_to_f16_bits,
     };
 
     #[test]
-    fn f16_and_e4m3_decoders_match_kestrel_weights_for_every_pattern() {
+    fn f16_decoder_matches_kestrel_weights_for_every_pattern() {
         let mut f16_bytes = Vec::with_capacity(65_536 * 2);
         for bits in 0..=u16::MAX {
             f16_bytes.extend_from_slice(&bits.to_ne_bytes());
@@ -363,16 +319,6 @@ mod tests {
                 f16_bits_to_f32(bits).to_bits(),
                 expected_f16[bits as usize].to_bits(),
                 "F16 bits 0x{bits:04x}"
-            );
-        }
-
-        let fp8_bytes: Vec<u8> = (0..=u8::MAX).collect();
-        let expected_fp8 = decode_to_f32(&fp8_bytes, KESTREL_DTYPE_FP8_E4M3).expect("decode E4M3");
-        for byte in 0..=u8::MAX {
-            assert_eq!(
-                decode_e4m3(byte).to_bits(),
-                expected_fp8[byte as usize].to_bits(),
-                "E4M3 byte 0x{byte:02x}"
             );
         }
     }
@@ -411,7 +357,7 @@ mod tests {
         let mut f32_encoded = vec![0u8; f32_expected.len()];
         encode_compute_values(&values, KESTREL_DTYPE_F32, &mut f32_encoded).expect("encode helper");
         assert_eq!(f32_encoded, f32_expected);
-        assert_eq!(f32_to_f16_bits(1.0), 0x3c00);
+        assert_eq!(f32_to_f16_bits(1.0).expect("encode one"), 0x3c00);
         assert_eq!(f32_to_bf16_bits(1.0), 0x3f80);
     }
 

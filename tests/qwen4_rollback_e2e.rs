@@ -3,6 +3,7 @@
 //! End-to-end checks for Qwen4 per-slot recurrent-state snapshot/restore
 //! rollback in dense and QSA modes on the mini checkpoint.
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::path::PathBuf;
 
 use kestrel_backend::{Context, Plugin, Stream};
@@ -183,11 +184,17 @@ fn load_model(
         stream,
         config,
         reader,
-        KESTREL_DTYPE_F32,
-        max_context,
-        BLOCK_SIZE,
-        num_kv_blocks,
-        STATE_SLOTS,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options: kestrel_model_qwen4::Qwen4LoadOptions::for_reader(reader),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load Qwen4Model")
 }
@@ -417,17 +424,22 @@ fn qwen4_rollback_qsa_verify_chunk_and_taps() {
     let ctx = plugin.open_context(0).expect("open backend context");
     let stream = ctx.create_stream().expect("create stream");
     let block_table: Vec<i32> = (0..QSA_MAX_BLOCKS as i32).collect();
-    let mut model = Qwen4Model::load_with_prefix_slots(
+    let mut model = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        QSA_MAX_CONTEXT,
-        BLOCK_SIZE,
-        QSA_NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        1,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: QSA_MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: QSA_NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 1,
+            options: kestrel_model_qwen4::Qwen4LoadOptions::for_reader(&reader),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load Qwen4Model with prefix slots");
     model
@@ -618,17 +630,22 @@ fn qwen4_prefix_slots_copy_and_active_validation() {
     let plugin = Plugin::load(&plugin_path).expect("load kestrel-backend-cpu plugin");
     let ctx = plugin.open_context(0).expect("open backend context");
     let stream = ctx.create_stream().expect("create stream");
-    let mut model = Qwen4Model::load_with_prefix_slots(
+    let mut model = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        DENSE_MAX_CONTEXT,
-        BLOCK_SIZE,
-        DENSE_NUM_KV_BLOCKS,
-        1,
-        1,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: DENSE_MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: DENSE_NUM_KV_BLOCKS,
+            active_state_slots: 1,
+            prefix_state_slots: 1,
+            options: kestrel_model_qwen4::Qwen4LoadOptions::for_reader(&reader),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load Qwen4Model with prefix slots");
     assert_eq!(model.state_slots(), 1);

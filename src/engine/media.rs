@@ -10,9 +10,9 @@ use kestrel_engine::batch::ActiveSequence;
 use kestrel_engine::types::{EngineError, GenerateRequest, RequestMedia};
 use kestrel_model_protocol::fnv1a_64_rgb_image;
 use kestrel_models::device;
-use kestrel_vision::RgbImage;
+use kestrel_vision::{RgbImage, build_mrope_3d_positions};
 
-use crate::qwen4::{Qwen4Model, Qwen4TextConfig, build_mrope_3d_positions};
+use crate::qwen4::{Qwen4Model, Qwen4TextConfig};
 
 /// Per-sequence 3D M-RoPE coordinates (full prompt) and decode delta.
 #[derive(Debug, Clone)]
@@ -57,6 +57,11 @@ pub(super) fn validate_request_media(
         ))
     })?;
     let prompt = &request.prompt;
+    i32::try_from(prompt.len()).map_err(|_| {
+        invalid(format!(
+            "request {request_index} M-RoPE prompt length exceeds i32"
+        ))
+    })?;
     let mut seen_indices = HashSet::with_capacity(request.media.len());
     let mut spans: Vec<(usize, usize)> = Vec::with_capacity(request.media.len());
     let mut mrope_spans: Vec<(usize, [i32; 3])> = Vec::with_capacity(request.media.len());
@@ -113,18 +118,6 @@ pub(super) fn validate_request_media(
                 item.media_index
             ))
         })?;
-        let offset_i32 = i32::try_from(token_offset).map_err(|_| {
-            invalid(format!(
-                "request {request_index} media {} token_offset exceeds i32",
-                item.media_index
-            ))
-        })?;
-        if offset_i32 < 0 {
-            return Err(invalid(format!(
-                "request {request_index} media {} token_offset must be non-negative",
-                item.media_index
-            )));
-        }
         spans.push((token_offset, token_end));
         mrope_spans.push((token_offset, [1, merged_h, merged_w]));
     }
@@ -565,7 +558,7 @@ pub(super) fn build_decode_mrope(
         if let Some(entry) = media_entry(batch_media, sequence.request_index) {
             let shifted = i64::from(position) + i64::from(entry.mrope.delta);
             let shifted = shifted.max(0);
-            if shifted as usize >= max_context {
+            if !usize::try_from(shifted).is_ok_and(|pos| pos < max_context) {
                 return Err(invalid(format!(
                     "decode physical RoPE position {shifted} exceeds max_context {max_context}"
                 )));

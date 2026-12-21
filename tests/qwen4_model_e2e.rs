@@ -3,6 +3,7 @@
 //! Golden end-to-end validation of the Qwen4-MoE text host model against the
 //! downloaded mini checkpoint and precomputed reference outputs.
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::path::{Path, PathBuf};
 
 use kestrel_backend::{Context, Plugin, Stream};
@@ -270,11 +271,17 @@ fn qwen4_mini_golden_raw_chat_and_greedy() {
         &stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options: kestrel_model_qwen4::Qwen4LoadOptions::for_reader(&reader),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load Qwen4Model");
     assert_eq!(model.compute_dtype(), KESTREL_DTYPE_F32);
@@ -451,11 +458,17 @@ fn load_qwen4_test_model(
         stream,
         config,
         reader,
-        KESTREL_DTYPE_F32,
-        max_context,
-        BLOCK_SIZE,
-        num_kv_blocks,
-        STATE_SLOTS,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options: kestrel_model_qwen4::Qwen4LoadOptions::for_reader(reader),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load Qwen4Model")
 }

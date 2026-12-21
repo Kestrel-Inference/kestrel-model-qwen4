@@ -11,13 +11,14 @@
 //! (`KESTREL_KV_STORE_DIR`) when set; otherwise equivalent file-backed configs
 //! are used so the test is deterministic standalone.
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use kestrel_backend::{Context, Plugin, Stream};
 use kestrel_backend_abi::KESTREL_DTYPE_F32;
 use kestrel_model_qwen4::{
-    DFlash2Draft, Qwen4ForwardInput, Qwen4ForwardOutput, Qwen4KvTierConfig, Qwen4LoadOptions,
+    DraftRuntime, Qwen4ForwardInput, Qwen4ForwardOutput, Qwen4KvTierConfig, Qwen4LoadOptions,
     Qwen4Model, Qwen4OffloadConfig, Qwen4TextConfig, Qwen4WeightQuant,
 };
 use kestrel_weights::{WeightReader, decode_to_f32, dtype_size_bytes};
@@ -168,7 +169,7 @@ fn run_prefill_segment(
     ctx: &Context,
     stream: &Stream,
     model: &mut Qwen4Model,
-    draft: &mut DFlash2Draft,
+    draft: &mut DraftRuntime,
     tokens: &[u32],
     start_position: usize,
     block_table: &[i32],
@@ -244,7 +245,7 @@ fn run_decode_step(
     ctx: &Context,
     stream: &Stream,
     model: &mut Qwen4Model,
-    draft: &mut DFlash2Draft,
+    draft: &mut DraftRuntime,
     token: u32,
     position: usize,
     block_table: &[i32],
@@ -314,20 +315,22 @@ fn load_model(
     offload: Option<Qwen4OffloadConfig>,
     kv_tier: Option<Qwen4KvTierConfig>,
 ) -> Qwen4Model {
-    Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+    Qwen4Model::load(
         ctx,
         stream,
         config,
         reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        ACTIVE_SLOTS,
-        prefix_slots,
-        options,
-        offload,
-        kv_tier,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: ACTIVE_SLOTS,
+            prefix_state_slots: prefix_slots,
+            options,
+            offload,
+            kv_tier,
+        },
     )
     .expect("load Qwen4 model")
 }
@@ -420,7 +423,7 @@ fn qwen4_tiered_combined_e2e() {
         );
         assert!(!model.offload_enabled());
         assert!(!model.kv_tier_enabled());
-        let mut draft = DFlash2Draft::load(
+        let mut draft = DraftRuntime::load(
             &ctx,
             &stream,
             draft_config.clone(),
@@ -430,7 +433,8 @@ fn qwen4_tiered_combined_e2e() {
             MAX_CONTEXT,
         )
         .expect("load baseline DFlash2 draft");
-        let tap_layers = draft.tap_layers().expect("draft tap layers");
+        let tap_layers =
+            kestrel_model_qwen4::draft_tap_layers(draft.config()).expect("draft tap layers");
         model
             .enable_tap_capture(&tap_layers)
             .expect("enable baseline tap capture");
@@ -525,7 +529,7 @@ fn qwen4_tiered_combined_e2e() {
     assert!(model.kv_tier_enabled());
     assert_eq!(model.active_state_slots(), ACTIVE_SLOTS);
     assert_eq!(model.prefix_state_slots(), PREFIX_SLOTS);
-    let mut draft = DFlash2Draft::load_with_prefix_slots(
+    let mut draft = DraftRuntime::load_with_prefix_slots(
         &ctx,
         &stream,
         draft_config.clone(),
@@ -536,7 +540,8 @@ fn qwen4_tiered_combined_e2e() {
         MAX_CONTEXT,
     )
     .expect("load combined DFlash2 draft with prefix slot");
-    let tap_layers = draft.tap_layers().expect("draft tap layers");
+    let tap_layers =
+        kestrel_model_qwen4::draft_tap_layers(draft.config()).expect("draft tap layers");
     model
         .enable_tap_capture(&tap_layers)
         .expect("enable combined tap capture");

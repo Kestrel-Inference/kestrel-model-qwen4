@@ -38,12 +38,12 @@ pub fn build_layer_multipliers(
     let vocab = (unigram_vocab_size as u64).max(1);
     let multiplier_max = MAX_LONG / vocab;
     let half_bound = (multiplier_max / 2).max(1);
-    let base_seed =
-        (seed as i128).wrapping_add((PRIME_1 as i128).wrapping_mul(ple_layer_index as i128));
+    let mut value = seed
+        .cast_unsigned()
+        .wrapping_add(PRIME_1.wrapping_mul(ple_layer_index as u64));
     let mut multipliers = Vec::with_capacity(ngram_size);
-    for index in 0..ngram_size {
-        let gamma_step = (SPLITMIX_GAMMA as i128).wrapping_mul((index as i128).wrapping_add(1));
-        let value = base_seed.wrapping_add(gamma_step) as u64;
+    for _ in 0..ngram_size {
+        value = value.wrapping_add(SPLITMIX_GAMMA);
         let mixed = splitmix64(value);
         let multiplier = 2u64.wrapping_mul(mixed % half_bound).wrapping_add(1);
         multipliers.push(multiplier);

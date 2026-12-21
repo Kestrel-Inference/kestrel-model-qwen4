@@ -11,6 +11,7 @@
 
 use std::sync::OnceLock;
 
+use num_traits::ToPrimitive;
 use regex::{Captures, Regex};
 use serde_json::{Map, Value};
 
@@ -230,14 +231,10 @@ fn convert_integer(value: &Value) -> Option<Value> {
         return Some(Value::Number(number.clone()));
     }
     let float = number.as_f64()?;
-    if float.is_finite()
-        && float.fract() == 0.0
-        && float >= i64::MIN as f64
-        && float <= i64::MAX as f64
-    {
-        return Some(Value::Number(serde_json::Number::from(float as i64)));
+    if float.fract() != 0.0 {
+        return None;
     }
-    None
+    float.to_i64().map(Value::from)
 }
 
 pub(crate) fn schema_type(schema: Option<&Value>) -> Option<String> {

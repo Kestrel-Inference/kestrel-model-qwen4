@@ -12,11 +12,8 @@ use crate::device;
 use crate::validate::compute_elem_size;
 
 use super::weights_helpers::{
-    F32_BYTES, Geometry, native_gguf_matrix_bytes, quant_concat_bytes, quant_linear_bytes,
-    quant_packed_experts_bytes, quant_selected_bytes,
-};
-pub(super) use super::weights_helpers::{
-    checked_add, checked_add_many, prepared_matrix_bytes, product, to_u64,
+    F32_BYTES, Geometry, native_gguf_matrix_bytes, prepared_matrix_bytes, quant_concat_bytes,
+    quant_linear_bytes, quant_packed_experts_bytes, quant_selected_bytes, to_u64,
 };
 
 mod gguf;

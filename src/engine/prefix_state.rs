@@ -5,8 +5,7 @@
 
 use std::collections::HashMap;
 
-use crate::qwen4::{DFlash2Draft, Qwen4Model};
-use kestrel_backend::{Context, Stream};
+use super::engine::Qwen4Engine;
 use kestrel_kv::{
     CheckpointTier, HybridPrefixCache, HybridStateKind, PagedKvPool, hash_text_block,
 };
@@ -94,76 +93,80 @@ pub(super) fn prefix_blocks_hash(
     Ok(*last_hash)
 }
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(super) fn snapshot_sequence_boundary(
-    context: &Context,
-    stream: &Stream,
-    model: &mut Qwen4Model,
-    draft: Option<&mut DFlash2Draft>,
-    block_size: usize,
-    cache: &mut HybridPrefixCache,
-    pool: &mut PagedKvPool,
-    sequences: &mut HashMap<usize, PrefixSequenceState>,
-    active_slot: usize,
-    boundary_tokens: usize,
-    kv_tokens: &[i32],
-) -> Result<(), EngineError> {
-    if block_size == 0 || !boundary_tokens.is_multiple_of(block_size) {
-        return Err(EngineError::Backend(format!(
-            "prefix snapshot boundary {boundary_tokens} is not aligned to block size {block_size}"
-        )));
-    }
-    let (boundary_hash, existing_slot) = {
-        let runtime = sequences.get_mut(&active_slot).ok_or_else(|| {
-            EngineError::Backend(format!(
-                "prefix runtime for active slot {active_slot} is missing"
-            ))
-        })?;
-        if boundary_tokens <= runtime.matched_tokens {
-            return Ok(());
+impl Qwen4Engine {
+    pub(super) fn snapshot_prefix_boundary(
+        &mut self,
+        active_slot: usize,
+        boundary_tokens: usize,
+        kv_tokens: &[i32],
+    ) -> Result<(), EngineError> {
+        let Self {
+            context,
+            stream,
+            model,
+            draft,
+            pool,
+            prefix_cache,
+            prefix_sequences: sequences,
+            ..
+        } = self;
+        let cache = prefix_cache
+            .as_mut()
+            .ok_or_else(|| EngineError::Backend("prefix cache is not initialized".into()))?;
+        let block_size = pool.block_size();
+        if block_size == 0 || !boundary_tokens.is_multiple_of(block_size) {
+            return Err(EngineError::Backend(format!(
+                "prefix snapshot boundary {boundary_tokens} is not aligned to block size {block_size}"
+            )));
         }
-        let hash = prefix_blocks_hash(
-            kv_tokens,
-            block_size,
-            &mut runtime.next_hash_blocks,
-            &mut runtime.last_hash,
-            boundary_tokens,
-        )?;
-        (hash, runtime.staging.map(|staging| staging.slot))
-    };
-    let slot = match existing_slot {
-        Some(slot) => slot,
-        None => match cache.alloc_checkpoint_slot_with_tier(CheckpointTier::Endpoint) {
-            Some(slot) => {
-                let _ = cache.detach_evicted_units(pool);
-                let _ = cache.sync_evictions(pool);
-                slot
+        let (boundary_hash, existing_slot) = {
+            let runtime = sequences.get_mut(&active_slot).ok_or_else(|| {
+                EngineError::Backend(format!(
+                    "prefix runtime for active slot {active_slot} is missing"
+                ))
+            })?;
+            if boundary_tokens <= runtime.matched_tokens {
+                return Ok(());
             }
-            None => return Ok(()),
-        },
-    };
-    let active_slots = model.active_state_slots();
-    let total_slots = model.total_state_slots();
-    let slot_index = usize::try_from(slot).unwrap_or(usize::MAX);
-    if slot_index < active_slots || slot_index >= total_slots {
-        if existing_slot.is_none() {
-            cache.recycle_state_slot(slot);
+            let hash = prefix_blocks_hash(
+                kv_tokens,
+                block_size,
+                &mut runtime.next_hash_blocks,
+                &mut runtime.last_hash,
+                boundary_tokens,
+            )?;
+            (hash, runtime.staging.map(|staging| staging.slot))
+        };
+        let slot = match existing_slot {
+            Some(slot) => slot,
+            None => match cache.alloc_checkpoint_slot_with_tier(CheckpointTier::Endpoint) {
+                Some(slot) => {
+                    let _ = cache.detach_evicted_units(pool);
+                    let _ = cache.sync_evictions(pool);
+                    slot
+                }
+                None => return Ok(()),
+            },
+        };
+        let active_slots = model.active_state_slots();
+        let total_slots = model.total_state_slots();
+        let slot_index = usize::try_from(slot).unwrap_or(usize::MAX);
+        if slot_index < active_slots || slot_index >= total_slots {
+            if existing_slot.is_none() {
+                cache.recycle_state_slot(slot);
+            }
+            return Err(EngineError::Backend(format!(
+                "prefix staging slot {slot} is outside prefix slot range {active_slots}..{total_slots}"
+            )));
         }
-        return Err(EngineError::Backend(format!(
-            "prefix staging slot {slot} is outside prefix slot range {active_slots}..{total_slots}"
-        )));
-    }
-    let copy_result = model
+        let copy_result = model
         .copy_state_slot(context, stream, active_slot, slot_index)
         .map_err(EngineError::Model)
         .and_then(|()| {
             if let Some(draft) = draft {
                 draft
                     .copy_slot(context, stream, active_slot, slot_index)
-                    .map_err(EngineError::Model)?;
+                    .map_err(super::draft::runtime_error)?;
                 let context_end = draft.context_end(slot_index);
                 if context_end != Some(boundary_tokens) {
                     return Err(EngineError::Backend(format!(
@@ -173,23 +176,24 @@ pub(super) fn snapshot_sequence_boundary(
             }
             Ok(())
         });
-    if let Err(error) = copy_result {
-        if existing_slot.is_none() {
-            cache.recycle_state_slot(slot);
+        if let Err(error) = copy_result {
+            if existing_slot.is_none() {
+                cache.recycle_state_slot(slot);
+            }
+            return Err(error);
         }
-        return Err(error);
+        let runtime = sequences.get_mut(&active_slot).ok_or_else(|| {
+            EngineError::Backend(format!(
+                "prefix runtime for active slot {active_slot} is missing"
+            ))
+        })?;
+        runtime.staging = Some(PrefixStaging {
+            slot,
+            boundary_tokens,
+            boundary_hash,
+        });
+        Ok(())
     }
-    let runtime = sequences.get_mut(&active_slot).ok_or_else(|| {
-        EngineError::Backend(format!(
-            "prefix runtime for active slot {active_slot} is missing"
-        ))
-    })?;
-    runtime.staging = Some(PrefixStaging {
-        slot,
-        boundary_tokens,
-        boundary_hash,
-    });
-    Ok(())
 }
 
 pub(super) fn publish_prefix_sequence(

@@ -10,6 +10,7 @@
 )]
 mod qwen4_gguf_fixture;
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::fs;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -250,11 +251,17 @@ fn load_dense_model(
         stream,
         config,
         reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options: Qwen4LoadOptions::for_reader(reader),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load Qwen4Model")
 }
@@ -487,19 +494,24 @@ fn qwen4_taps_quantized_and_gguf_capture() {
     let ctx = plugin.open_context(0).expect("open backend context");
     let stream = ctx.create_stream().expect("create stream");
 
-    let mut quant_model = Qwen4Model::load_with_options(
+    let mut quant_model = Qwen4Model::load(
         &ctx,
         &stream,
         config.clone(),
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        Qwen4LoadOptions {
-            dense: Qwen4WeightQuant::W8PerChannel,
-            experts: Qwen4WeightQuant::W4Group32,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options: Qwen4LoadOptions {
+                dense: Qwen4WeightQuant::W8PerChannel,
+                experts: Qwen4WeightQuant::W4Group32,
+            },
+            offload: None,
+            kv_tier: None,
         },
     )
     .expect("load quantized Qwen4Model");
@@ -533,19 +545,24 @@ fn qwen4_taps_quantized_and_gguf_capture() {
     assert!(stats.payload_bytes > 0);
     let gguf_reader = WeightReader::open(&temp.path).expect("open GGUF fixture directory");
     assert!(gguf_reader.is_gguf());
-    let mut gguf_model = Qwen4Model::load_with_options(
+    let mut gguf_model = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &gguf_reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        Qwen4LoadOptions {
-            dense: Qwen4WeightQuant::Dense,
-            experts: Qwen4WeightQuant::Dense,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options: Qwen4LoadOptions {
+                dense: Qwen4WeightQuant::Dense,
+                experts: Qwen4WeightQuant::Dense,
+            },
+            offload: None,
+            kv_tier: None,
         },
     )
     .expect("load Qwen4Model from GGUF");

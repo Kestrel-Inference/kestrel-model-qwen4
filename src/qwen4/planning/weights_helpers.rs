@@ -225,12 +225,6 @@ pub(super) fn checked_add(left: u64, right: u64, what: &str) -> Result<u64, Mode
         .ok_or_else(|| ModelError::Weights(format!("{what} overflows u64")))
 }
 
-pub(super) fn checked_add_many(values: &[u64], what: &str) -> Result<u64, ModelError> {
-    values
-        .iter()
-        .try_fold(0u64, |total, &value| checked_add(total, value, what))
-}
-
 pub(super) fn product(parts: &[u64], what: &str) -> Result<u64, ModelError> {
     parts
         .iter()

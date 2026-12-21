@@ -10,6 +10,7 @@ mod vision_fixture;
 
 use kestrel_backend::{Context, Plugin, Stream};
 use kestrel_backend_abi::KESTREL_DTYPE_F32;
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use kestrel_model_qwen4::qwen4::{
     Qwen4LoadOptions, Qwen4Model, VisionRuntime, estimate_qwen4_weight_bytes, load_vision_weights,
 };
@@ -45,17 +46,22 @@ fn vision_tower_matches_naive_fp64_reference_and_repeats_images() {
     let ctx = plugin.open_context(0).expect("context");
     let stream = ctx.create_stream().expect("stream");
     let reader = WeightReader::open(dir.path()).expect("open model reader");
-    let model = Qwen4Model::load_with_options(
+    let model = Qwen4Model::load(
         &ctx,
         &stream,
         config.clone(),
         &reader,
-        KESTREL_DTYPE_F32,
-        64,
-        16,
-        16,
-        1,
-        Qwen4LoadOptions::default(),
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: 64,
+            block_size: 16,
+            num_kv_blocks: 16,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options: Qwen4LoadOptions::default(),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load model");
     assert!(model.has_vision_tower());
@@ -150,17 +156,22 @@ fn vision_weights_with_bare_visual_prefix_are_detected() {
     let ctx = plugin.open_context(0).expect("context");
     let stream = ctx.create_stream().expect("stream");
     let reader = WeightReader::open(dir.path()).expect("open model reader");
-    let model = Qwen4Model::load_with_options(
+    let model = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        64,
-        16,
-        16,
-        1,
-        Qwen4LoadOptions::default(),
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: 64,
+            block_size: 16,
+            num_kv_blocks: 16,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options: Qwen4LoadOptions::default(),
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load model with bare visual. prefix");
     assert!(model.has_vision_tower());

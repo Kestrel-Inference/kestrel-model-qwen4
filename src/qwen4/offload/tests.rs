@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::qwen4::Qwen4LoadConfig;
 use std::collections::HashSet;
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -541,18 +542,22 @@ fn qwen4_mini_offload_matches_resident_with_cpu_fallback_and_file_cache() {
         experts: Qwen4WeightQuant::W4Group32,
     };
 
-    let mut resident = Qwen4Model::load_with_options_and_offload(
+    let mut resident = Qwen4Model::load(
         &ctx,
         &stream,
         config.clone(),
         &reader,
-        kestrel_backend_abi::KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        1,
-        options,
-        None,
+        Qwen4LoadConfig {
+            compute_dtype: kestrel_backend_abi::KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options,
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load resident model");
     assert!(!resident.offload_enabled());
@@ -566,19 +571,22 @@ fn qwen4_mini_offload_matches_resident_with_cpu_fallback_and_file_cache() {
         vram_cache_bytes: 0,
         store_dir: None,
     };
-    let mut offloaded = Qwen4Model::load_with_prefix_slots_and_offload(
+    let mut offloaded = Qwen4Model::load(
         &ctx,
         &stream,
         config.clone(),
         &reader,
-        kestrel_backend_abi::KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        1,
-        0,
-        options,
-        Some(cpu_only),
+        Qwen4LoadConfig {
+            compute_dtype: kestrel_backend_abi::KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options,
+            offload: Some(cpu_only),
+            kv_tier: None,
+        },
     )
     .expect("load CPU-only offload model");
     assert!(offloaded.offload_enabled());
@@ -615,19 +623,22 @@ fn qwen4_mini_offload_matches_resident_with_cpu_fallback_and_file_cache() {
         vram_cache_bytes: slot_bytes * 2,
         store_dir: Some(temp.path.clone()),
     };
-    let mut cached = Qwen4Model::load_with_prefix_slots_and_offload(
+    let mut cached = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &reader,
-        kestrel_backend_abi::KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        1,
-        0,
-        options,
-        Some(file_cache),
+        Qwen4LoadConfig {
+            compute_dtype: kestrel_backend_abi::KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options,
+            offload: Some(file_cache),
+            kv_tier: None,
+        },
     )
     .expect("load file-cached offload model");
     let cached_logits = run_prefill(&ctx, &stream, &mut cached, &PROMPT);

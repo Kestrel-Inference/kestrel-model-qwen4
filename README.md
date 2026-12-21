@@ -4,6 +4,18 @@ Qwen4 / Qwen3.8-Exp model package for **Kestrel Inference Runtime** (Model Packa
 
 Qwen4/Qwen3.8-Exp weights, GDN/QSA/MoE/PLE/vision, DFlash2 drafter, tiered KV/expert offload, chunked prefill, protocol/tokenizer/tool parser.
 
+## Loading and speculative decoding
+
+Rust callers pass one `Qwen4LoadConfig` to `Qwen4Model::load`. The engine
+resolves the draft sidecar once. Explicit quantization takes precedence over
+the environment. The same `DraftPlan` drives residency estimates and loading.
+Budget for draft weights, working buffers and per-slot ring KV separately.
+
+Qwen4 captures each target tap one layer after the configured layer ID.
+`kestrel-dflash2` projects the taps and proposes tokens. Qwen4 verifies them
+and rolls back rejected rows. With prefix caching enabled, verification stops
+at the next block boundary so a snapshot contains only committed rows.
+
 ## Placement
 
 The loader reserves recurrent and draft state plus the requested free VRAM.

@@ -26,13 +26,12 @@
 
 use kestrel_backend_abi::{KESTREL_DTYPE_BF16, KESTREL_DTYPE_F16, KESTREL_DTYPE_F32};
 use kestrel_weights::{
-    decode_to_f32, encode_f32_values, quantize_w4_group32, quantize_w8_per_channel,
+    decode_to_f32, encode_f32_values, f32_to_fp8_e4m3, quantize_w4_group32, quantize_w8_per_channel,
 };
 
 use crate::ModelError;
 
 const FP8_E4M3_MAX: f32 = 448.0;
-const FP8_E4M3_MIN_NORMAL: f32 = 0.015_625;
 const W4_GROUP_SIZE: usize = 32;
 
 /// Storage quantization mode for the tiered Qwen4 KV page store.
@@ -294,51 +293,11 @@ fn encode_fp8_row(values: &[f32], out: &mut Vec<u8>) -> Result<(), ModelError> {
     } else {
         for &value in values {
             let scaled = (value / scale).clamp(-FP8_E4M3_MAX, FP8_E4M3_MAX);
-            out.push(encode_e4m3(scaled));
+            out.push(f32_to_fp8_e4m3(scaled));
         }
     }
     out.extend_from_slice(&scale_bytes);
     Ok(())
-}
-
-/// Encodes a finite f32 value clamped to E4M3's finite range `[-448, 448]`
-/// with round-to-nearest-even, matching `kestrel_weights` E4M3 decoding.
-fn encode_e4m3(value: f32) -> u8 {
-    const SIGN: u8 = 0x80;
-    if value.is_nan() {
-        return 0x7f;
-    }
-    let sign = if value.is_sign_negative() { SIGN } else { 0 };
-    let magnitude = value.abs();
-    if magnitude == 0.0 {
-        return sign;
-    }
-    if magnitude >= FP8_E4M3_MAX {
-        return sign | 0x7e;
-    }
-    if magnitude < FP8_E4M3_MIN_NORMAL {
-        let code = (magnitude * 512.0).round_ties_even();
-        if code >= 8.0 {
-            return sign | 0x08;
-        }
-        return sign | (code as u8);
-    }
-    let exponent = ((magnitude.to_bits() >> 23) as i32) - 127;
-    let power = f32::from_bits(((exponent + 127) as u32) << 23);
-    let fraction = (magnitude / power - 1.0) * 8.0;
-    let mut mantissa = fraction.round_ties_even() as i32;
-    let mut exp_field = exponent + 7;
-    if mantissa == 8 {
-        mantissa = 0;
-        exp_field += 1;
-    }
-    if exp_field > 15 || (exp_field == 15 && mantissa >= 7) {
-        return sign | 0x7e;
-    }
-    if exp_field <= 0 {
-        return sign;
-    }
-    sign | (((exp_field as u8) & 0x0f) << 3) | (mantissa as u8)
 }
 
 fn weight_error(error: kestrel_weights::WeightError) -> ModelError {
@@ -352,7 +311,7 @@ mod tests {
     };
     use kestrel_weights::{decode_to_f32, encode_f32_values};
 
-    use super::{Qwen4KvQuant, encode_e4m3};
+    use super::{Qwen4KvQuant, f32_to_fp8_e4m3};
     use crate::ModelError;
 
     fn synthetic_row(count: usize) -> Vec<f32> {
@@ -513,7 +472,7 @@ mod tests {
                 .copied()
                 .expect("one value");
             assert_eq!(
-                encode_e4m3(value),
+                f32_to_fp8_e4m3(value),
                 raw,
                 "E4M3 byte 0x{raw:02x} ({value}) must re-encode identically"
             );

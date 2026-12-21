@@ -12,7 +12,7 @@ use serde_json::{Map, Value};
 
 use super::super::engine::{Qwen4EngineConfig, Qwen4RuntimeOptions, default_dflash2_sidecar_dir};
 use crate::qwen4::{
-    DFlash2LoadOptions, Qwen4KvQuant, Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4OffloadConfig,
+    DraftLoadOptions, Qwen4KvQuant, Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4OffloadConfig,
     Qwen4WeightQuant,
 };
 
@@ -45,7 +45,7 @@ pub(super) fn parse_engine_config(
     let mut disable_dflash2: Option<bool> = None;
     let mut dense_quant: Option<Qwen4WeightQuant> = None;
     let mut expert_quant: Option<Qwen4WeightQuant> = None;
-    let mut dflash2_dense_quant: Option<Qwen4WeightQuant> = None;
+    let mut dflash2_dense_quant = None;
     let mut expert_vram_mb: Option<u64> = None;
     let mut expert_store_dir: Option<PathBuf> = None;
     let mut kv_tier_ram_mb: Option<u64> = None;
@@ -94,7 +94,7 @@ pub(super) fn parse_engine_config(
             }
             "dflash2DenseQuant" => {
                 let text = string_option(key, value)?;
-                let parsed = DFlash2LoadOptions::parse_dense(&text)
+                let parsed = DraftLoadOptions::parse_dense(&text)
                     .map_err(|message| format!("{key}: {message}"))?;
                 dflash2_dense_quant = Some(parsed);
             }
@@ -147,7 +147,7 @@ pub(super) fn parse_engine_config(
     } else {
         None
     };
-    let dflash2_load_options = dflash2_dense_quant.map(DFlash2LoadOptions::new);
+    let dflash2_load_options = dflash2_dense_quant.map(DraftLoadOptions::new);
 
     let offload = match expert_vram_mb {
         Some(mb) => Some(Qwen4OffloadConfig {
@@ -283,7 +283,7 @@ mod tests {
         BaseCreateConfig, DEFAULT_POST_LOAD_VRAM_RESERVE_BYTES, DEFAULT_PREFILL_CHUNK_TOKENS,
         DEFAULT_PREFIX_STATE_SLOTS, parse_engine_config,
     };
-    use crate::qwen4::{DFlash2LoadOptions, Qwen4KvQuant, Qwen4OffloadConfig, Qwen4WeightQuant};
+    use crate::qwen4::{DraftLoadOptions, Qwen4KvQuant, Qwen4OffloadConfig, Qwen4WeightQuant};
 
     static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
@@ -376,7 +376,9 @@ mod tests {
         assert_eq!(load.experts, Qwen4WeightQuant::W4Group32);
         assert_eq!(
             runtime.dflash2_load_options,
-            Some(DFlash2LoadOptions::new(Qwen4WeightQuant::Dense))
+            Some(DraftLoadOptions::new(
+                kestrel_dflash2::DraftDenseQuant::Native
+            ))
         );
         let (offload, kv_tier) = runtime.tier_configs.clone().expect("tier configs");
         assert_eq!(

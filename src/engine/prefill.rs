@@ -194,11 +194,7 @@ impl Qwen4Engine {
                     )));
                 }
                 if self.draft.is_some() && !self.batch_has_media {
-                    self.append_prefill_chunk_taps(
-                        active_slots[sequence_index],
-                        chunk_len,
-                        chunk_offset,
-                    )?;
+                    self.append_taps(active_slots[sequence_index], chunk_len, chunk_offset)?;
                 }
                 chunk_offset = chunk_end;
             }
@@ -268,24 +264,5 @@ impl Qwen4Engine {
         state.active = kept;
         *active_slots = kept_slots;
         Ok(())
-    }
-
-    fn append_prefill_chunk_taps(
-        &mut self,
-        slot: usize,
-        rows: usize,
-        start_position: usize,
-    ) -> Result<(), EngineError> {
-        let Self {
-            context,
-            stream,
-            model,
-            draft,
-            ..
-        } = self;
-        let draft = draft
-            .as_mut()
-            .ok_or_else(|| EngineError::Backend("dflash2 draft is not loaded".to_string()))?;
-        super::speculative::append_taps(context, stream, model, draft, slot, rows, start_position)
     }
 }

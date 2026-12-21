@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use kestrel_engine::EngineError;
 use kestrel_kv::{HybridCheckpointLevel, RadixEvictionPolicy};
 
-use crate::qwen4::{DFlash2LoadOptions, Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4OffloadConfig};
+use crate::qwen4::{DraftLoadOptions, Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4OffloadConfig};
 
 /// Returns `<model_dir>/dflash2` when it contains a DFlash2 draft manifest and
 /// safetensors checkpoint, for automatic sidecar discovery.
@@ -27,7 +27,7 @@ pub fn default_dflash2_sidecar_dir(model_dir: &Path) -> Option<PathBuf> {
 pub struct Qwen4RuntimeOptions {
     pub load_options: Option<Qwen4LoadOptions>,
     pub tier_configs: Option<(Option<Qwen4OffloadConfig>, Option<Qwen4KvTierConfig>)>,
-    pub dflash2_load_options: Option<DFlash2LoadOptions>,
+    pub dflash2_load_options: Option<DraftLoadOptions>,
 }
 
 /// Engine configuration for the Qwen4 model package.

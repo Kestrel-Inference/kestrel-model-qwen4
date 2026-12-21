@@ -13,6 +13,7 @@ mod native_e2e;
 mod qpack;
 mod qwen4_gguf_fixture;
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -323,19 +324,24 @@ fn load_gguf_model(
         reader.is_gguf(),
         "WeightReader must select the GGUF fixture"
     );
-    Qwen4Model::load_with_options(
+    Qwen4Model::load(
         ctx,
         stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        Qwen4LoadOptions {
-            dense: Qwen4WeightQuant::Dense,
-            experts: Qwen4WeightQuant::Dense,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options: Qwen4LoadOptions {
+                dense: Qwen4WeightQuant::Dense,
+                experts: Qwen4WeightQuant::Dense,
+            },
+            offload: None,
+            kv_tier: None,
         },
     )
     .expect("load Qwen4Model from GGUF")
@@ -354,18 +360,22 @@ fn load_gguf_offload_model(
         reader.is_gguf(),
         "WeightReader must select the GGUF fixture"
     );
-    Qwen4Model::load_with_options_and_offload(
+    Qwen4Model::load(
         ctx,
         stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        options,
-        offload,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options,
+            offload,
+            kv_tier: None,
+        },
     )
     .expect("load offloaded Qwen4Model from GGUF")
 }

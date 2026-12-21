@@ -20,12 +20,12 @@ pub use engine::{
 };
 pub use kestrel_models::ModelError;
 pub use qwen4::{
-    DFlash2Config, DFlash2Draft, DFlash2LoadOptions, DraftBlockProposal, ExpertLayout,
-    ExpertOffloadStats, KvTierStats, LayerTensorLayout, ModelTensorLayout, NgramConfig,
-    NgramHeadLayout, PleTensorLayout, Qwen4ForwardInput, Qwen4ForwardOutput, Qwen4KvQuant,
-    Qwen4KvTierConfig, Qwen4LastLogits, Qwen4LayerKind, Qwen4LoadOptions, Qwen4Model,
-    Qwen4OffloadConfig, Qwen4OutputGateType, Qwen4Taps, Qwen4TextConfig, Qwen4WeightBreakdown,
-    Qwen4WeightQuant, TapCapture, TensorSpec, splitmix64,
+    DraftBlockProposal, DraftConfig, DraftDenseQuant, DraftLoadOptions, DraftRuntime, DraftTaps,
+    ExpertLayout, ExpertOffloadStats, KvTierStats, LayerTensorLayout, ModelTensorLayout,
+    NgramConfig, NgramHeadLayout, PleTensorLayout, Qwen4ForwardInput, Qwen4ForwardOutput,
+    Qwen4KvQuant, Qwen4KvTierConfig, Qwen4LastLogits, Qwen4LayerKind, Qwen4LoadConfig,
+    Qwen4LoadOptions, Qwen4Model, Qwen4OffloadConfig, Qwen4OutputGateType, Qwen4TextConfig,
+    Qwen4WeightBreakdown, Qwen4WeightQuant, TapCapture, TensorSpec, draft_tap_layers, splitmix64,
 };
 
 pub(crate) use kestrel_models::{device, error, validate};

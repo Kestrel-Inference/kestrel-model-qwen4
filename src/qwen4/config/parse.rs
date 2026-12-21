@@ -4,6 +4,7 @@
 
 use std::path::Path;
 
+use num_traits::ToPrimitive;
 use serde::Deserialize;
 use serde_json::Value;
 
@@ -228,12 +229,14 @@ impl Qwen4TextConfig {
                 "rms_norm_eps must be finite and non-negative".to_string(),
             ));
         }
-        let rms_norm_eps = rms_norm_eps_f64 as f32;
-        if !rms_norm_eps.is_finite() || rms_norm_eps < 0.0 {
-            return Err(ModelError::Config(
-                "rms_norm_eps must be representable as a finite non-negative f32".to_string(),
-            ));
-        }
+        let rms_norm_eps = rms_norm_eps_f64
+            .to_f32()
+            .filter(|value| value.is_finite())
+            .ok_or_else(|| {
+                ModelError::Config(
+                    "rms_norm_eps must be representable as a finite non-negative f32".to_string(),
+                )
+            })?;
 
         let hidden_act = raw.hidden_act.as_deref().unwrap_or("silu").to_string();
         if hidden_act != "silu" {
@@ -280,7 +283,9 @@ impl Qwen4TextConfig {
                 "partial_rotary_factor must be finite and positive".to_string(),
             ));
         }
-        let rotary_dim = (head_dim as f64 * partial_rotary_factor) as usize;
+        let rotary_dim = (head_dim as f64 * partial_rotary_factor)
+            .to_usize()
+            .ok_or_else(|| ModelError::Config("rotary_dim exceeds addressable size".to_string()))?;
         if rotary_dim == 0 || !rotary_dim.is_multiple_of(2) {
             return Err(ModelError::Config(format!(
                 "rotary_dim {rotary_dim} derived from head_dim {head_dim} and partial_rotary_factor {partial_rotary_factor} must be a positive even integer"

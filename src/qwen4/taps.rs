@@ -56,22 +56,6 @@ impl TapCapture {
     }
 }
 
-/// Borrowed view of the tap buffer populated by the most recent forward pass.
-///
-/// The valid prefix is `[num_taps, rows, hidden]` contiguous in `dtype`, with
-/// tap slot `i` corresponding to `layers[i]`. The underlying workspace buffer
-/// may be larger (sized for the workspace token capacity) and is overwritten
-/// by the next forward pass.
-#[derive(Debug, Clone, Copy)]
-pub struct Qwen4Taps<'a> {
-    pub buffer: &'a Buffer,
-    pub dtype: u32,
-    pub num_taps: usize,
-    pub rows: usize,
-    pub hidden: usize,
-    pub layers: &'a [usize],
-}
-
 pub(super) struct TapWorkspace {
     pub(super) layers: Vec<usize>,
     pub(super) buffer: Buffer,

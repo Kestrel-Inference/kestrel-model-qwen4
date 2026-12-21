@@ -1,74 +1,60 @@
 // SPDX-License-Identifier: Apache-2.0
 
-//! DFlash2 speculative verify loop for Qwen4: 8-token block drafting,
-//! target multi-token verification, greedy/sampling acceptance, and
-//! KV/recurrent-state rollback on rejected proposals.
-
-use crate::qwen4::{DFlash2Draft, DraftBlockProposal, Qwen4ForwardInput, Qwen4Model};
-use kestrel_backend::{Context, Stream};
-use kestrel_kv::PagedKvPool;
-use kestrel_plan::ExecutionPlan;
+//! Speculative verification, rollback and optional prefix snapshots.
 
 use super::engine::Qwen4Engine;
 use super::generate::build_block_table_into;
+use super::prefix::token_to_i32;
+use crate::qwen4::{DraftBlockProposal, Qwen4ForwardInput, Qwen4ForwardOutput};
 use kestrel_engine::batch::{ActiveSequence, BatchState, checked_u32, kv_error};
 use kestrel_engine::sampling::SampleScratch;
 use kestrel_engine::spec_sampling::{
-    SpeculativeVerifyOutcome, fill_proposal_uniforms, read_logits_rows, verify_speculative_rows,
+    fill_proposal_uniforms, read_logits_rows, verify_speculative_rows,
 };
 use kestrel_engine::thinking::ThinkingState;
-use kestrel_engine::types::{EngineError, FinishReason, SpecDecodeStats};
+use kestrel_engine::types::{EngineError, FinishReason};
 
-#[allow(
-    clippy::too_many_arguments,
-    reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-)]
-pub(super) fn record_emitted<F>(
-    sequence: &mut ActiveSequence,
-    request_index: usize,
-    token: u32,
-    on_token: &mut F,
-    stats: &mut SpecDecodeStats,
-) -> Option<FinishReason>
-where
-    F: FnMut(usize, u32),
-{
-    on_token(request_index, token);
-    stats.delivered_tokens += 1;
-    sequence.record_token(token)
-}
-
-pub(super) fn constrain_verify_tokens(sequence: &ActiveSequence, tokens: &mut [u32]) {
+fn constrain_verify_tokens(sequence: &ActiveSequence, tokens: &mut [u32]) {
     let mut thinking = sequence.thinking_state;
     for token in tokens.iter_mut() {
         *token = ThinkingState::constrain_step(sequence.thinking_budget, &mut thinking, *token);
     }
 }
 
-pub(super) fn append_taps(
-    context: &Context,
-    stream: &Stream,
-    model: &Qwen4Model,
-    draft: &mut DFlash2Draft,
-    slot: usize,
-    rows: usize,
-    start_position: usize,
-) -> Result<(), EngineError> {
-    let taps = model
-        .last_taps()
-        .ok_or_else(|| EngineError::Backend("Qwen4 tap capture is not active".to_string()))?;
-    if taps.rows != rows {
-        return Err(EngineError::Backend(format!(
-            "Qwen4 taps contain {} rows for {rows} tokens",
-            taps.rows
-        )));
-    }
-    draft
-        .append_context_taps(context, stream, slot, &taps, 0, rows, start_position)
-        .map_err(EngineError::Model)
-}
-
 impl Qwen4Engine {
+    pub(super) fn append_taps(
+        &mut self,
+        slot: usize,
+        rows: usize,
+        start_position: usize,
+    ) -> Result<(), EngineError> {
+        let draft = self
+            .draft
+            .as_mut()
+            .ok_or_else(|| EngineError::Backend("dflash2 draft is not loaded".into()))?;
+        let taps = self
+            .model
+            .last_taps()
+            .ok_or_else(|| EngineError::Backend("Qwen4 tap capture is not active".to_string()))?;
+        if taps.rows != rows {
+            return Err(EngineError::Backend(format!(
+                "Qwen4 taps contain {} rows for {rows} tokens",
+                taps.rows
+            )));
+        }
+        draft
+            .append_context_taps(
+                &self.context,
+                &self.stream,
+                slot,
+                &taps,
+                0,
+                rows,
+                start_position,
+            )
+            .map_err(super::draft::runtime_error)
+    }
+
     pub(super) fn ingest_prefill_taps(
         &mut self,
         active: &[ActiveSequence],
@@ -109,7 +95,7 @@ impl Qwen4Engine {
             }
             draft
                 .append_context_taps(context, stream, active_slots[index], &taps, offset, len, 0)
-                .map_err(EngineError::Model)?;
+                .map_err(super::draft::runtime_error)?;
             offset += len;
         }
         if offset != taps.rows {
@@ -131,141 +117,277 @@ impl Qwen4Engine {
     where
         F: FnMut(usize, u32),
     {
-        let Self {
-            context,
-            stream,
-            model,
-            pool,
-            plan,
-            draft,
-            spec_stats,
-            ..
-        } = self;
-        let draft = draft
-            .as_mut()
-            .ok_or_else(|| EngineError::Backend("dflash2 draft is not loaded".to_string()))?;
-        while !state.active.is_empty() {
-            let mut sequence = state.active.remove(0);
-            let slot = active_slots.remove(0);
+        if active_slots.len() != state.active.len() {
+            return Err(EngineError::Backend(format!(
+                "Qwen4 speculative decode has {} sequences but {} state slots",
+                state.active.len(),
+                active_slots.len()
+            )));
+        }
+        let mut work = VerifyScratch::default();
+        for (index, (sequence, &slot)) in
+            state.active.iter_mut().zip(active_slots.iter()).enumerate()
+        {
             let mut runner = SpecRunner {
-                context,
-                stream,
-                model,
-                pool,
-                plan,
-                draft,
-                stats: spec_stats,
+                engine: self,
+                slot,
                 max_blocks_per_seq: state.max_blocks_per_seq,
-                sample_scratch: &mut *sample_scratch,
+                sample_scratch,
+                work: &mut work,
             };
-            let result = runner.run_sequence(&mut sequence, slot, on_token);
-            match result {
+            match runner.run_sequence(sequence, on_token) {
                 Ok(reason) => {
-                    let request_index = sequence.request_index;
-                    state.finish_reasons[request_index] = Some(reason);
-                    state.generated[request_index] = std::mem::take(&mut sequence.output);
-                    pool.free_sequence(sequence.seq_id);
+                    let request = sequence.request_index;
+                    state.finish_reasons[request] = Some(reason);
+                    state.generated[request] = std::mem::take(&mut sequence.output);
+                    self.publish_prefix_sequence(sequence, slot);
                 }
                 Err(error) => {
-                    pool.free_sequence(sequence.seq_id);
+                    self.discard_prefix_sequence(slot);
+                    self.pool.free_sequence(sequence.seq_id);
+                    state.active.drain(..=index);
+                    active_slots.drain(..=index);
                     return Err(error);
                 }
             }
         }
+        state.active.clear();
+        active_slots.clear();
         Ok(())
     }
 }
 
+#[derive(Default)]
+struct VerifyScratch {
+    uniforms: Vec<f32>,
+    tokens: Vec<u32>,
+    positions: Vec<u32>,
+    block_table: Vec<i32>,
+    target: Vec<u32>,
+}
+
 struct SpecRunner<'a> {
-    context: &'a Context,
-    stream: &'a Stream,
-    model: &'a mut Qwen4Model,
-    pool: &'a mut PagedKvPool,
-    plan: &'a ExecutionPlan,
-    draft: &'a mut DFlash2Draft,
-    stats: &'a mut SpecDecodeStats,
+    engine: &'a mut Qwen4Engine,
+    slot: usize,
     max_blocks_per_seq: usize,
     sample_scratch: &'a mut SampleScratch,
+    work: &'a mut VerifyScratch,
+}
+
+fn verification_len(
+    position: usize,
+    max_context: usize,
+    draft_block: usize,
+    prefix_block: Option<usize>,
+) -> Result<usize, EngineError> {
+    if position >= max_context || draft_block < 2 {
+        return Err(EngineError::Backend(format!(
+            "invalid verification at position {position} with max_context {max_context} and draft block {draft_block}"
+        )));
+    }
+    let rows = draft_block.min(max_context - position);
+    match prefix_block {
+        None => Ok(rows),
+        Some(0) => Err(EngineError::Backend(
+            "prefix block size must be positive".into(),
+        )),
+        Some(block) => Ok(rows.min(block - position % block)),
+    }
 }
 
 impl SpecRunner<'_> {
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
+    fn prepare(&mut self, sequence: &ActiveSequence) -> Result<DraftBlockProposal, EngineError> {
+        let anchor = sequence.pending_token.ok_or_else(|| {
+            EngineError::Backend(format!(
+                "active sequence {} has no pending token",
+                sequence.seq_id
+            ))
+        })?;
+        let prefix_block = self
+            .engine
+            .prefix_active()
+            .then(|| self.engine.pool.block_size());
+        if prefix_block.is_some() && sequence.kv_tokens.len() != sequence.kv_len {
+            return Err(EngineError::Backend(format!(
+                "sequence {} tracked {} tokens for kv_len {}",
+                sequence.seq_id,
+                sequence.kv_tokens.len(),
+                sequence.kv_len
+            )));
+        }
+        let draft = self
+            .engine
+            .draft
+            .as_mut()
+            .ok_or_else(|| EngineError::Backend("dflash2 draft is not loaded".into()))?;
+        let block = draft.config().block_size;
+        let len = verification_len(
+            sequence.kv_len,
+            self.engine.plan.max_context,
+            block,
+            prefix_block,
+        )?;
+        let temperature = sequence.sampling.temperature;
+        let uniforms = if temperature > 0.0 {
+            fill_proposal_uniforms(
+                sequence.sampling.seed,
+                sequence.output.len(),
+                block - 1,
+                &mut self.work.uniforms,
+            );
+            Some(self.work.uniforms.as_slice())
+        } else {
+            None
+        };
+        let proposal = draft
+            .propose_block(
+                &self.engine.context,
+                &self.engine.stream,
+                self.slot,
+                anchor,
+                sequence.kv_len,
+                self.engine.model.embedding_weight(),
+                self.engine.model.lm_head_weight(),
+                temperature.max(0.0),
+                uniforms,
+            )
+            .map_err(super::draft::runtime_error)?;
+        if proposal.proposals.len() != block - 1 {
+            return Err(EngineError::Backend(format!(
+                "dflash2 returned {} proposals for {} block rows",
+                proposal.proposals.len(),
+                block - 1
+            )));
+        }
+        self.work.tokens.clear();
+        self.work.tokens.push(anchor);
+        self.work
+            .tokens
+            .extend_from_slice(&proposal.proposals[..len - 1]);
+        let stats = &mut self.engine.spec_stats;
+        stats.draft_rounds += 1;
+        stats.draft_proposed += (len - 1) as u64;
+        stats.verified_tokens += len as u64;
+        Ok(proposal)
+    }
+
     fn forward_sequence(
         &mut self,
-        sequence: &mut ActiveSequence,
-        slot: usize,
-        token_ids: &[u32],
-        old_kv_len: usize,
-        slots: &[i32],
-        query_len: usize,
-        positions: &mut Vec<u32>,
-        block_table: &mut Vec<i32>,
-    ) -> Result<crate::qwen4::Qwen4ForwardOutput, EngineError> {
-        let new_len = old_kv_len + query_len;
-        positions.clear();
-        for position in old_kv_len..new_len {
-            positions.push(checked_u32(position, "Qwen4 verify position")?);
-        }
-        if slots.len() != query_len {
+        sequence: &ActiveSequence,
+    ) -> Result<Qwen4ForwardOutput, EngineError> {
+        let engine = &mut *self.engine;
+        let work = &mut *self.work;
+        let len = work.tokens.len();
+        let end = sequence
+            .kv_len
+            .checked_add(len)
+            .ok_or_else(|| EngineError::Kv("verification length overflows".into()))?;
+        let slots = engine
+            .pool
+            .append_slots(sequence.seq_id, len)
+            .map_err(kv_error)?;
+        if slots.len() != len {
             return Err(EngineError::Kv(format!(
-                "sequence {} allocated {} slots for {query_len} verify tokens",
+                "sequence {} allocated {} slots for {len} tokens",
                 sequence.seq_id,
                 slots.len()
             )));
         }
-        let seq_len = checked_u32(new_len, "Qwen4 verify sequence length")?;
-        let query_len_u32 = checked_u32(query_len, "Qwen4 verify query length")?;
-        let slot_u32 = checked_u32(slot, "Qwen4 state slot")?;
+        if let Some(cache) = &mut engine.prefix_cache {
+            let _ = cache.sync_evictions(&mut engine.pool);
+        }
+        work.positions.clear();
+        for position in sequence.kv_len..end {
+            work.positions
+                .push(checked_u32(position, "Qwen4 verify position")?);
+        }
         build_block_table_into(
-            self.pool,
+            &engine.pool,
             &[sequence.seq_id],
             self.max_blocks_per_seq,
-            block_table,
+            &mut work.block_table,
         )?;
         let input = Qwen4ForwardInput {
-            token_ids,
-            positions: positions.as_slice(),
-            slot_mapping: slots,
-            block_table: block_table.as_slice(),
+            token_ids: &work.tokens,
+            positions: &work.positions,
+            slot_mapping: &slots,
+            block_table: &work.block_table,
             max_blocks_per_seq: self.max_blocks_per_seq,
-            seq_lens: std::slice::from_ref(&seq_len),
-            query_lens: std::slice::from_ref(&query_len_u32),
-            seq_slots: std::slice::from_ref(&slot_u32),
+            seq_lens: &[checked_u32(end, "Qwen4 verify sequence length")?],
+            query_lens: &[checked_u32(len, "Qwen4 verify query length")?],
+            seq_slots: &[checked_u32(self.slot, "Qwen4 state slot")?],
         };
-        let output = self.model.forward(self.context, self.stream, &input)?;
+        let output = engine
+            .model
+            .forward(&engine.context, &engine.stream, &input)?;
+        if output.rows != len
+            || output.vocab_size != engine.model.config().vocab_size
+            || output.logits_dtype != engine.model.compute_dtype()
+        {
+            return Err(EngineError::Backend(format!(
+                "Qwen4 verify logits {:?} do not match expected {:?}",
+                (output.rows, output.vocab_size, output.logits_dtype),
+                (
+                    len,
+                    engine.model.config().vocab_size,
+                    engine.model.compute_dtype()
+                )
+            )));
+        }
         Ok(output)
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    fn sample_target(
+    fn verify(
         &mut self,
         sequence: &ActiveSequence,
-        logits: &kestrel_backend::Buffer,
-        logits_dtype: u32,
-        rows: usize,
-        vocab: usize,
-        output_len: usize,
-        tokens: &mut Vec<u32>,
-    ) -> Result<(), EngineError> {
-        let seed = sequence.sampling.seed.wrapping_add(output_len as u64);
-        let sampled = self.sample_scratch.sample_repeated(
-            self.context,
-            self.stream,
+        output: Qwen4ForwardOutput,
+        proposal: &DraftBlockProposal,
+    ) -> Result<(usize, u32), EngineError> {
+        let Qwen4ForwardOutput {
             logits,
             logits_dtype,
             rows,
-            vocab,
-            sequence.sampling.temperature,
-            sequence.sampling.top_p,
-            sequence.sampling.top_k,
-            sequence.sampling.min_p,
-            seed,
+            vocab_size,
+        } = output;
+        let sampling = &sequence.sampling;
+        let output_len = sequence.output.len();
+        if sampling.temperature > 0.0 {
+            let values = read_logits_rows(
+                &self.engine.context,
+                &self.engine.stream,
+                &logits,
+                logits_dtype,
+                rows,
+                vocab_size,
+            )?;
+            let outcome = verify_speculative_rows(
+                &values,
+                rows,
+                vocab_size,
+                sampling,
+                &sequence.thinking_state,
+                sequence.thinking_budget,
+                sampling.seed,
+                output_len,
+                &proposal.proposals,
+                &proposal.candidate_ids,
+                &proposal.q_probs,
+                proposal.top_k,
+            )?;
+            return Ok((outcome.accepted, outcome.output_token));
+        }
+        let sampled = self.sample_scratch.sample_repeated(
+            &self.engine.context,
+            &self.engine.stream,
+            &logits,
+            logits_dtype,
+            rows,
+            vocab_size,
+            sampling.temperature,
+            sampling.top_p,
+            sampling.top_k,
+            sampling.min_p,
+            sampling.seed.wrapping_add(output_len as u64),
         )?;
         if sampled.len() != rows {
             return Err(EngineError::Backend(format!(
@@ -273,256 +395,92 @@ impl SpecRunner<'_> {
                 sampled.len()
             )));
         }
-        tokens.clear();
-        tokens.extend_from_slice(sampled);
-        Ok(())
+        self.work.target.clear();
+        self.work.target.extend_from_slice(sampled);
+        constrain_verify_tokens(sequence, &mut self.work.target);
+        let accepted = self
+            .work
+            .target
+            .iter()
+            .zip(&proposal.proposals)
+            .take(rows - 1)
+            .take_while(|(actual, proposed)| actual == proposed)
+            .count();
+        Ok((accepted, self.work.target[accepted]))
     }
 
-    #[allow(
-        clippy::too_many_arguments,
-        reason = "Tensor inputs and mutable outputs have distinct lifetimes"
-    )]
-    fn verify_exact(
-        &self,
-        sequence: &ActiveSequence,
-        logits: &kestrel_backend::Buffer,
-        logits_dtype: u32,
-        vocab: usize,
-        verify_len: usize,
-        output_len: usize,
-        proposal: &DraftBlockProposal,
-    ) -> Result<SpeculativeVerifyOutcome, EngineError> {
-        let rows = read_logits_rows(
-            self.context,
-            self.stream,
-            logits,
-            logits_dtype,
-            verify_len,
-            vocab,
-        )?;
-        verify_speculative_rows(
-            &rows,
-            verify_len,
-            vocab,
-            &sequence.sampling,
-            &sequence.thinking_state,
-            sequence.thinking_budget,
-            sequence.sampling.seed,
-            output_len,
-            &proposal.proposals,
-            &proposal.candidate_ids,
-            &proposal.q_probs,
-            proposal.top_k,
-        )
+    fn commit_rows(
+        &mut self,
+        sequence: &mut ActiveSequence,
+        kept: usize,
+    ) -> Result<(), EngineError> {
+        if kept < self.work.tokens.len() {
+            self.engine.model.restore_state_slot(
+                &self.engine.context,
+                &self.engine.stream,
+                self.slot,
+            )?;
+            self.engine
+                .pool
+                .rollback_seq_len(sequence.seq_id, sequence.kv_len);
+            self.work.tokens.truncate(kept);
+            self.forward_sequence(sequence)?;
+        }
+        self.engine.append_taps(self.slot, kept, sequence.kv_len)?;
+        sequence.kv_len += kept;
+        if self.engine.prefix_active() {
+            for &token in &self.work.tokens {
+                sequence.kv_tokens.push(token_to_i32(token)?);
+            }
+            if sequence
+                .kv_len
+                .is_multiple_of(self.engine.pool.block_size())
+            {
+                self.engine.snapshot_prefix_boundary(
+                    self.slot,
+                    sequence.kv_len,
+                    &sequence.kv_tokens,
+                )?;
+            }
+        }
+        Ok(())
     }
 
     fn run_sequence<F>(
         &mut self,
         sequence: &mut ActiveSequence,
-        slot: usize,
         on_token: &mut F,
     ) -> Result<FinishReason, EngineError>
     where
         F: FnMut(usize, u32),
     {
-        let request_index = sequence.request_index;
-        let mut target_tokens = Vec::new();
-        let mut positions = Vec::new();
-        let mut block_table = Vec::new();
-        let mut verify_tokens = Vec::new();
-        let mut uniforms = Vec::new();
         loop {
-            let anchor = sequence.pending_token.ok_or_else(|| {
-                EngineError::Backend(format!(
-                    "active sequence {} has no pending token",
-                    sequence.seq_id
-                ))
-            })?;
-            let old_kv_len = sequence.kv_len;
-            if old_kv_len >= self.plan.max_context {
-                return Err(EngineError::Backend(format!(
-                    "sequence {} position {old_kv_len} exceeds max_context {}",
-                    sequence.seq_id, self.plan.max_context
-                )));
-            }
-            let block_size = self.draft.config().block_size;
-            let verify_len = block_size.min(self.plan.max_context - old_kv_len);
-            let proposal_rows = block_size.checked_sub(1).ok_or_else(|| {
-                EngineError::Backend("dflash2 block_size must be at least 2".to_string())
-            })?;
-            let temperature = sequence.sampling.temperature;
-            if temperature > 0.0 {
-                fill_proposal_uniforms(
-                    sequence.sampling.seed,
-                    sequence.output.len(),
-                    proposal_rows,
-                    &mut uniforms,
-                );
-            } else {
-                uniforms.clear();
-            }
-            let proposal_block = {
-                let embed = self.model.embedding_weight();
-                let lm_head = self.model.lm_head_weight();
-                let uniforms = (temperature > 0.0).then_some(uniforms.as_slice());
-                self.draft
-                    .propose_block(
-                        self.context,
-                        self.stream,
-                        slot,
-                        anchor,
-                        old_kv_len,
-                        embed,
-                        lm_head,
-                        temperature.max(0.0),
-                        uniforms,
-                    )
-                    .map_err(EngineError::Model)?
-            };
-            if proposal_block.proposals.len() != proposal_rows {
-                return Err(EngineError::Backend(format!(
-                    "dflash2 returned {} proposals for {proposal_rows} block rows",
-                    proposal_block.proposals.len()
-                )));
-            }
-            let proposals = proposal_block.proposals.as_slice();
-            verify_tokens.clear();
-            verify_tokens.push(anchor);
-            verify_tokens.extend_from_slice(&proposals[..verify_len - 1]);
-            self.stats.draft_rounds += 1;
-            self.stats.draft_proposed += (verify_len - 1) as u64;
-            self.stats.verified_tokens += verify_len as u64;
-
-            self.model
-                .snapshot_state_slot(self.context, self.stream, slot)?;
-            let slots = self
-                .pool
-                .append_slots(sequence.seq_id, verify_len)
-                .map_err(kv_error)?;
-            let output = self.forward_sequence(
-                sequence,
-                slot,
-                &verify_tokens,
-                old_kv_len,
-                &slots,
-                verify_len,
-                &mut positions,
-                &mut block_table,
+            let proposal = self.prepare(sequence)?;
+            self.engine.model.snapshot_state_slot(
+                &self.engine.context,
+                &self.engine.stream,
+                self.slot,
             )?;
-            if output.rows != verify_len {
-                return Err(EngineError::Backend(format!(
-                    "Qwen4 verify returned {} logit rows for {verify_len} tokens",
-                    output.rows
-                )));
+            let output = self.forward_sequence(sequence)?;
+            let (accepted, final_token) = self.verify(sequence, output, &proposal)?;
+            let proposed = self.work.tokens.len() - 1;
+            if accepted > proposed {
+                return Err(EngineError::Backend(
+                    "accepted more proposals than verified".into(),
+                ));
             }
-            if output.vocab_size != self.model.config().vocab_size {
-                return Err(EngineError::Backend(format!(
-                    "Qwen4 verify returned vocab {} but model vocab is {}",
-                    output.vocab_size,
-                    self.model.config().vocab_size
-                )));
-            }
-            let output_len = sequence.output.len();
-            let (accepted, final_token) = if temperature > 0.0 {
-                let outcome = self.verify_exact(
-                    sequence,
-                    &output.logits,
-                    output.logits_dtype,
-                    output.vocab_size,
-                    verify_len,
-                    output_len,
-                    &proposal_block,
-                )?;
-                (outcome.accepted, outcome.output_token)
-            } else {
-                self.sample_target(
-                    sequence,
-                    &output.logits,
-                    output.logits_dtype,
-                    verify_len,
-                    output.vocab_size,
-                    output_len,
-                    &mut target_tokens,
-                )?;
-                constrain_verify_tokens(sequence, &mut target_tokens);
-                let mut accepted = 0usize;
-                while accepted < verify_len - 1 && target_tokens[accepted] == proposals[accepted] {
-                    accepted += 1;
-                }
-                let final_token = if accepted == verify_len - 1 {
-                    target_tokens[verify_len - 1]
-                } else {
-                    target_tokens[accepted]
-                };
-                (accepted, final_token)
-            };
-            self.stats.draft_accepted += accepted as u64;
-            self.stats.trimmed_tokens += ((verify_len - 1) - accepted) as u64;
-            if accepted == verify_len - 1 {
-                append_taps(
-                    self.context,
-                    self.stream,
-                    self.model,
-                    self.draft,
-                    slot,
-                    verify_len,
-                    old_kv_len,
-                )?;
-                sequence.kv_len = old_kv_len + verify_len;
-                for &proposal in proposals.iter().take(accepted) {
-                    if let Some(reason) =
-                        record_emitted(sequence, request_index, proposal, on_token, self.stats)
-                    {
-                        return Ok(reason);
-                    }
-                }
-                let bonus = final_token;
-                if let Some(reason) =
-                    record_emitted(sequence, request_index, bonus, on_token, self.stats)
-                {
-                    return Ok(reason);
-                }
-            } else {
-                let correction = final_token;
-                let prefix_len = accepted + 1;
-                let prefix_tokens = &verify_tokens[..prefix_len];
-                self.model
-                    .restore_state_slot(self.context, self.stream, slot)?;
-                self.pool.rollback_seq_len(sequence.seq_id, old_kv_len);
-                let slots = self
-                    .pool
-                    .append_slots(sequence.seq_id, prefix_len)
-                    .map_err(kv_error)?;
-                let _discarded = self.forward_sequence(
-                    sequence,
-                    slot,
-                    prefix_tokens,
-                    old_kv_len,
-                    &slots,
-                    prefix_len,
-                    &mut positions,
-                    &mut block_table,
-                )?;
-                append_taps(
-                    self.context,
-                    self.stream,
-                    self.model,
-                    self.draft,
-                    slot,
-                    prefix_len,
-                    old_kv_len,
-                )?;
-                sequence.kv_len = old_kv_len + prefix_len;
-                for &proposal in proposals.iter().take(accepted) {
-                    if let Some(reason) =
-                        record_emitted(sequence, request_index, proposal, on_token, self.stats)
-                    {
-                        return Ok(reason);
-                    }
-                }
-                if let Some(reason) =
-                    record_emitted(sequence, request_index, correction, on_token, self.stats)
-                {
+            self.engine.spec_stats.draft_accepted += accepted as u64;
+            self.engine.spec_stats.trimmed_tokens += (proposed - accepted) as u64;
+            self.commit_rows(sequence, accepted + 1)?;
+            for token in proposal
+                .proposals
+                .into_iter()
+                .take(accepted)
+                .chain(std::iter::once(final_token))
+            {
+                on_token(sequence.request_index, token);
+                self.engine.spec_stats.delivered_tokens += 1;
+                if let Some(reason) = sequence.record_token(token) {
                     return Ok(reason);
                 }
             }
@@ -532,7 +490,34 @@ impl SpecRunner<'_> {
 
 #[cfg(test)]
 mod tests {
-    use super::fill_proposal_uniforms;
+    use super::{fill_proposal_uniforms, verification_len};
+
+    #[test]
+    fn verify_stops_at_the_next_snapshot_only_with_prefix_caching() {
+        assert_eq!(
+            verification_len(15, 64, 8, None).expect("valid verify window"),
+            8
+        );
+        assert_eq!(
+            verification_len(15, 64, 8, Some(16)).expect("valid verify window"),
+            1
+        );
+        assert_eq!(
+            verification_len(16, 64, 8, Some(16)).expect("valid verify window"),
+            8
+        );
+        assert_eq!(
+            verification_len(61, 64, 8, Some(16)).expect("valid verify window"),
+            3
+        );
+        assert_eq!(
+            verification_len(usize::MAX - 1, usize::MAX, 8, Some(16)).expect("valid verify window"),
+            1
+        );
+        assert!(verification_len(64, 64, 8, None).is_err());
+        assert!(verification_len(0, 64, 8, Some(0)).is_err());
+        assert!(verification_len(0, 64, 1, None).is_err());
+    }
 
     #[test]
     fn fill_proposal_uniforms_is_deterministic_and_reuses_storage() {

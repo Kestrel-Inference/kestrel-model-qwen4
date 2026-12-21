@@ -3,6 +3,7 @@
 //! End-to-end checks for host-tiered Qwen4 full-attention KV storage with
 //! 4KiB page backing and staged QSA attention on the mini checkpoint.
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
@@ -33,6 +34,19 @@ const FP8_LOGIT_TOLERANCE: f64 = 2.0;
 const W4_LOGIT_TOLERANCE: f64 = 2.5;
 
 static NEXT_TEMP: AtomicU64 = AtomicU64::new(0);
+fn fixture_load(options: Qwen4LoadOptions) -> Qwen4LoadConfig {
+    Qwen4LoadConfig {
+        compute_dtype: KESTREL_DTYPE_F32,
+        max_context: MAX_CONTEXT,
+        block_size: BLOCK_SIZE,
+        num_kv_blocks: NUM_KV_BLOCKS,
+        active_state_slots: STATE_SLOTS,
+        prefix_state_slots: 0,
+        options,
+        offload: None,
+        kv_tier: None,
+    }
+}
 
 struct TempDir {
     path: PathBuf,
@@ -176,11 +190,7 @@ fn load_resident(
         stream,
         config,
         reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
+        fixture_load(Qwen4LoadOptions::for_reader(reader)),
     )
     .expect("load resident Qwen4 model")
 }
@@ -192,20 +202,15 @@ fn load_tiered(
     reader: &WeightReader,
     tier: Qwen4KvTierConfig,
 ) -> Qwen4Model {
-    Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+    Qwen4Model::load(
         ctx,
         stream,
         config,
         reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        0,
-        Qwen4LoadOptions::for_reader(reader),
-        None,
-        Some(tier),
+        Qwen4LoadConfig {
+            kv_tier: Some(tier),
+            ..fixture_load(Qwen4LoadOptions::for_reader(reader))
+        },
     )
     .expect("load tiered Qwen4 model")
 }
@@ -261,24 +266,20 @@ fn qwen4_kv_tier_e2e() {
 
     let dense_only_context = config.indexer_selected_width();
     assert!(!config.qsa_enabled(dense_only_context));
-    let rejected = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+    let rejected = Qwen4Model::load(
         &ctx,
         &stream,
         config.clone(),
         &reader,
-        KESTREL_DTYPE_F32,
-        dense_only_context,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        0,
-        Qwen4LoadOptions::for_reader(&reader),
-        None,
-        Some(Qwen4KvTierConfig {
-            ram_cache_bytes: LARGE_RAM_CACHE_BYTES,
-            store_dir: None,
-            ..Default::default()
-        }),
+        Qwen4LoadConfig {
+            max_context: dense_only_context,
+            kv_tier: Some(Qwen4KvTierConfig {
+                ram_cache_bytes: LARGE_RAM_CACHE_BYTES,
+                store_dir: None,
+                ..Default::default()
+            }),
+            ..fixture_load(Qwen4LoadOptions::for_reader(&reader))
+        },
     );
     assert!(matches!(rejected, Err(ModelError::Unsupported(_))));
 
@@ -410,20 +411,12 @@ fn qwen4_kv_tier_with_expert_offload_e2e() {
     };
 
     let resident_logits = {
-        let mut resident = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+        let mut resident = Qwen4Model::load(
             &ctx,
             &stream,
             config.clone(),
             &reader,
-            KESTREL_DTYPE_F32,
-            MAX_CONTEXT,
-            BLOCK_SIZE,
-            NUM_KV_BLOCKS,
-            STATE_SLOTS,
-            0,
-            options,
-            None,
-            None,
+            fixture_load(options),
         )
         .expect("load quantized resident model");
         run_forward(
@@ -439,27 +432,23 @@ fn qwen4_kv_tier_with_expert_offload_e2e() {
     };
 
     let temp = TempDir::new("offload-combined");
-    let mut combined = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+    let mut combined = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        0,
-        options,
-        Some(Qwen4OffloadConfig {
-            vram_cache_bytes: 0,
-            store_dir: None,
-        }),
-        Some(Qwen4KvTierConfig {
-            ram_cache_bytes: 1024 * 1024,
-            store_dir: Some(temp.path().to_path_buf()),
-            ..Default::default()
-        }),
+        Qwen4LoadConfig {
+            offload: Some(Qwen4OffloadConfig {
+                vram_cache_bytes: 0,
+                store_dir: None,
+            }),
+            kv_tier: Some(Qwen4KvTierConfig {
+                ram_cache_bytes: 1024 * 1024,
+                store_dir: Some(temp.path().to_path_buf()),
+                ..Default::default()
+            }),
+            ..fixture_load(options)
+        },
     )
     .expect("load combined expert-offload and KV-tier model");
     assert!(combined.offload_enabled());
@@ -518,24 +507,19 @@ fn qwen4_kv_tier_quant_e2e() {
 
     let mut bad_config = config.clone();
     bad_config.head_dim += 1;
-    let rejected = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+    let rejected = Qwen4Model::load(
         &ctx,
         &stream,
         bad_config,
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        0,
-        Qwen4LoadOptions::for_reader(&reader),
-        None,
-        Some(Qwen4KvTierConfig {
-            ram_cache_bytes: LARGE_RAM_CACHE_BYTES,
-            store_dir: None,
-            quant: Qwen4KvQuant::W4,
-        }),
+        Qwen4LoadConfig {
+            kv_tier: Some(Qwen4KvTierConfig {
+                ram_cache_bytes: LARGE_RAM_CACHE_BYTES,
+                store_dir: None,
+                quant: Qwen4KvQuant::W4,
+            }),
+            ..fixture_load(Qwen4LoadOptions::for_reader(&reader))
+        },
     );
     match rejected {
         Err(ModelError::Config(message)) => {
@@ -688,20 +672,12 @@ fn qwen4_kv_tier_quant_with_expert_offload_e2e() {
         experts: Qwen4WeightQuant::W4Group32,
     };
     let resident_logits = {
-        let mut resident = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+        let mut resident = Qwen4Model::load(
             &ctx,
             &stream,
             config.clone(),
             &reader,
-            KESTREL_DTYPE_F32,
-            MAX_CONTEXT,
-            BLOCK_SIZE,
-            NUM_KV_BLOCKS,
-            STATE_SLOTS,
-            0,
-            options,
-            None,
-            None,
+            fixture_load(options),
         )
         .expect("load quantized resident model");
         run_forward(
@@ -719,27 +695,23 @@ fn qwen4_kv_tier_quant_with_expert_offload_e2e() {
     for quant in [Qwen4KvQuant::Int8, Qwen4KvQuant::Fp8, Qwen4KvQuant::W4] {
         let label = format!("offload+quant-{quant:?}").to_ascii_lowercase();
         let temp = TempDir::new(&label);
-        let mut combined = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+        let mut combined = Qwen4Model::load(
             &ctx,
             &stream,
             config.clone(),
             &reader,
-            KESTREL_DTYPE_F32,
-            MAX_CONTEXT,
-            BLOCK_SIZE,
-            NUM_KV_BLOCKS,
-            STATE_SLOTS,
-            0,
-            options,
-            Some(Qwen4OffloadConfig {
-                vram_cache_bytes: 0,
-                store_dir: None,
-            }),
-            Some(Qwen4KvTierConfig {
-                ram_cache_bytes: 1024 * 1024,
-                store_dir: Some(temp.path().to_path_buf()),
-                quant,
-            }),
+            Qwen4LoadConfig {
+                offload: Some(Qwen4OffloadConfig {
+                    vram_cache_bytes: 0,
+                    store_dir: None,
+                }),
+                kv_tier: Some(Qwen4KvTierConfig {
+                    ram_cache_bytes: 1024 * 1024,
+                    store_dir: Some(temp.path().to_path_buf()),
+                    quant,
+                }),
+                ..fixture_load(options)
+            },
         )
         .expect("load combined expert-offload and quantized KV-tier model");
         assert!(combined.offload_enabled());

@@ -1,11 +1,12 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::qwen4::Qwen4LoadConfig;
 use std::collections::HashMap;
 use std::path::Path;
 
 use crate::qwen4::{
-    DFlash2Config, DFlash2Draft, DFlash2LoadOptions, ExpertOffloadStats, KvTierStats,
-    Qwen4KvTierConfig, Qwen4Model, Qwen4OffloadConfig, Qwen4TextConfig,
+    DraftRuntime, ExpertOffloadStats, KvTierStats, Qwen4KvTierConfig, Qwen4Model,
+    Qwen4OffloadConfig, Qwen4TextConfig,
 };
 use kestrel_backend::{Context, Plugin, Stream};
 use kestrel_kv::{HybridPrefixCache, PagedKvPool};
@@ -31,7 +32,7 @@ pub struct Qwen4Engine {
     pub(super) plan: ExecutionPlan,
     pub(super) config: Qwen4TextConfig,
     pub(super) state_slots: usize,
-    pub(super) draft: Option<DFlash2Draft>,
+    pub(super) draft: Option<DraftRuntime>,
     pub(super) prefill_chunk_tokens: usize,
     pub(super) spec_stats: SpecDecodeStats,
     pub(super) prefix_cache: Option<HybridPrefixCache>,
@@ -139,46 +140,13 @@ impl Qwen4Engine {
             device_index: backend.device_index,
             caps,
         };
-        let draft_plan = match &config.dflash2_model_dir {
-            None => None,
-            Some(draft_dir) => {
-                let draft_config = DFlash2Config::from_dir(draft_dir).map_err(|error| {
-                    EngineError::Model(crate::ModelError::Config(error.to_string()))
-                })?;
-                if draft_config.vocab_size != model_config.vocab_size {
-                    return Err(EngineError::Unsupported(format!(
-                        "dflash2 draft vocab_size {} does not match target vocab_size {}",
-                        draft_config.vocab_size, model_config.vocab_size
-                    )));
-                }
-                if draft_config.hidden_size != model_config.hidden_size {
-                    return Err(EngineError::Unsupported(format!(
-                        "dflash2 draft hidden_size {} does not match target hidden_size {}",
-                        draft_config.hidden_size, model_config.hidden_size
-                    )));
-                }
-                let mut tap_layers = Vec::with_capacity(draft_config.target_layer_ids.len());
-                for &layer in &draft_config.target_layer_ids {
-                    let tap = layer.checked_add(1).ok_or_else(|| {
-                        EngineError::Unsupported("dflash2 target layer id overflows".to_string())
-                    })?;
-                    if tap >= model_config.num_hidden_layers {
-                        return Err(EngineError::Unsupported(format!(
-                            "dflash2 tap layer {tap} is outside target num_hidden_layers {}",
-                            model_config.num_hidden_layers
-                        )));
-                    }
-                    tap_layers.push(tap);
-                }
-                Some((draft_dir.clone(), draft_config, tap_layers))
-            }
-        };
+        let draft_plan = super::draft::DraftSidecar::resolve(&config, &model_config)?;
         let mut load = LoadPlan::resolve(
             &device,
             &config,
             &model_config,
             &reader,
-            draft_plan.as_ref().map(|(_, draft, _)| draft),
+            draft_plan.as_ref().map(|sidecar| &sidecar.plan),
         )?;
         budget.apply(&mut load, &model_config, &reader)?;
         let LoadPlan {
@@ -218,20 +186,22 @@ impl Qwen4Engine {
             ));
         }
         let use_prefix_cache = prefix_state_slots > 0;
-        let mut model = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+        let mut model = Qwen4Model::load(
             &context,
             &stream,
             model_config.clone(),
             &reader,
-            stage.compute_dtype,
-            plan.max_context,
-            plan.block_size,
-            stage.num_kv_blocks,
-            state_slots,
-            prefix_state_slots,
-            options,
-            offload,
-            kv_tier,
+            Qwen4LoadConfig {
+                compute_dtype: stage.compute_dtype,
+                max_context: plan.max_context,
+                block_size: plan.block_size,
+                num_kv_blocks: stage.num_kv_blocks,
+                active_state_slots: state_slots,
+                prefix_state_slots,
+                options,
+                offload,
+                kv_tier,
+            },
         )?;
         if let Some((combined, cap)) = shared {
             model.share_staging_budget(combined, cap);
@@ -245,51 +215,9 @@ impl Qwen4Engine {
                 model.prefix_state_slots()
             )));
         }
-        let draft = match draft_plan {
-            None => None,
-            Some((draft_dir, draft_config, tap_layers)) => {
-                let draft_reader = WeightReader::open(&draft_dir)?;
-                let draft_options = match config.runtime.dflash2_load_options {
-                    Some(options) => options,
-                    None => DFlash2LoadOptions::from_env().map_err(EngineError::Model)?,
-                };
-                let draft = if use_prefix_cache {
-                    DFlash2Draft::load_with_prefix_slots_and_options(
-                        &context,
-                        &stream,
-                        draft_config,
-                        &draft_reader,
-                        stage.compute_dtype,
-                        state_slots,
-                        prefix_state_slots,
-                        plan.max_context,
-                        draft_options,
-                    )
-                } else {
-                    DFlash2Draft::load_with_options(
-                        &context,
-                        &stream,
-                        draft_config,
-                        &draft_reader,
-                        stage.compute_dtype,
-                        state_slots,
-                        plan.max_context,
-                        draft_options,
-                    )
-                }
-                .map_err(EngineError::Model)?;
-                if draft.active_slots() != state_slots || draft.prefix_slots() != prefix_state_slots
-                {
-                    return Err(EngineError::Backend(format!(
-                        "dflash2 loaded {} active and {} prefix slots, expected {state_slots} and {prefix_state_slots}",
-                        draft.active_slots(),
-                        draft.prefix_slots()
-                    )));
-                }
-                model.enable_tap_capture(&tap_layers)?;
-                Some(draft)
-            }
-        };
+        let draft = draft_plan
+            .map(|sidecar| sidecar.load(&context, &stream, &mut model))
+            .transpose()?;
         validate_post_load_vram(
             &plugin,
             backend.device_index,

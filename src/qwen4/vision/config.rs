@@ -2,6 +2,7 @@
 
 //! Qwen-VL vision tower configuration parsed from a checkpoint `config.json`.
 
+use num_traits::ToPrimitive;
 use serde_json::Value;
 
 use crate::ModelError;
@@ -347,14 +348,14 @@ fn positive_usize_value(value: &Value) -> Option<usize> {
         return usize::try_from(raw).ok().filter(|&raw| raw > 0);
     }
     let raw = value.as_f64()?;
-    if raw.is_finite() && raw >= 1.0 && raw.fract() == 0.0 && raw <= usize::MAX as f64 {
-        Some(raw as usize)
+    if raw >= 1.0 && raw.fract() == 0.0 {
+        raw.to_usize()
     } else {
         None
     }
 }
 
 fn exact_sqrt(value: usize) -> Option<usize> {
-    let side = (value as f64).sqrt().round() as usize;
+    let side = value.isqrt();
     (side.checked_mul(side) == Some(value)).then_some(side)
 }

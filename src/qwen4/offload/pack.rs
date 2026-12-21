@@ -23,7 +23,7 @@ pub(crate) const PACK_TEMP_FILE_NAME: &str = "experts.qpack.tmp";
 pub(crate) const PACK_MAGIC: &[u8; 8] = b"KSTRPLK1";
 pub(crate) const PACK_VERSION: u32 = 1;
 pub(crate) const PACK_LAYOUT_VERSION: u32 = 1;
-pub(crate) const PAGE_BYTES: u64 = 4096;
+pub(crate) const PAGE_BYTES: u64 = HEADER_BYTES_USIZE as u64;
 pub(crate) const PACK_HEADER_BYTES: u64 = PAGE_BYTES;
 
 const MAGIC_RANGE: std::ops::Range<usize> = 0..8;
@@ -40,7 +40,7 @@ const RESERVED_RANGE: std::ops::Range<usize> = 60..64;
 const EXPECTED_TOTAL_RANGE: std::ops::Range<usize> = 64..72;
 const LAYER_FORMATS_START: usize = 72;
 const LAYER_FORMAT_ENTRY_BYTES: usize = 4;
-pub(super) const HEADER_BYTES_USIZE: usize = PACK_HEADER_BYTES as usize;
+pub(super) const HEADER_BYTES_USIZE: usize = 4096;
 const MAX_LAYER_FORMATS: usize =
     (HEADER_BYTES_USIZE - LAYER_FORMATS_START) / LAYER_FORMAT_ENTRY_BYTES;
 
@@ -80,13 +80,12 @@ impl PackIdentity {
         let layer_formats = layer_formats_for_model(num_layers, canonical_format, reader, config)?;
         let context = pack_context(
             canonical_format,
-            PACK_LAYOUT_VERSION,
             num_layers,
             num_experts,
             hidden,
             intermediate,
             &layer_formats,
-        );
+        )?;
         let source_fingerprint = reader
             .source_fingerprint_with_context(&context)
             .map_err(weight_error)?;
@@ -275,29 +274,28 @@ fn gguf_quant_type(reader: &WeightReader, name: &str) -> Result<Option<GgufQuant
 
 fn pack_context(
     canonical_format: QuantFormat,
-    layout_version: u32,
     num_layers: u32,
     num_experts: u32,
     hidden: u64,
     intermediate: u64,
     layer_formats: &[LayerFormats],
-) -> Vec<u8> {
+) -> Result<Vec<u8>, ModelError> {
     let mut context = Vec::with_capacity(40 + layer_formats.len() * 4);
     context.extend_from_slice(
         &MatrixFormat::Canonical(canonical_format)
-            .encode_code()
+            .encode_code()?
             .to_le_bytes(),
     );
-    context.extend_from_slice(&layout_version.to_le_bytes());
+    context.extend_from_slice(&PACK_LAYOUT_VERSION.to_le_bytes());
     context.extend_from_slice(&num_layers.to_le_bytes());
     context.extend_from_slice(&num_experts.to_le_bytes());
     context.extend_from_slice(&hidden.to_le_bytes());
     context.extend_from_slice(&intermediate.to_le_bytes());
     for formats in layer_formats {
-        context.extend_from_slice(&formats.gate_up.encode_code().to_le_bytes());
-        context.extend_from_slice(&formats.down.encode_code().to_le_bytes());
+        context.extend_from_slice(&formats.gate_up.encode_code()?.to_le_bytes());
+        context.extend_from_slice(&formats.down.encode_code()?.to_le_bytes());
     }
-    context
+    Ok(context)
 }
 
 /// Planned descriptors and exact expected pack byte length.
@@ -339,16 +337,16 @@ impl PackHeader {
         header[NUM_EXPERTS_RANGE].copy_from_slice(&self.identity.num_experts.to_le_bytes());
         header[HIDDEN_RANGE].copy_from_slice(&self.identity.hidden.to_le_bytes());
         header[INTERMEDIATE_RANGE].copy_from_slice(&self.identity.intermediate.to_le_bytes());
-        let canonical = MatrixFormat::Canonical(self.identity.canonical_format).encode_code();
+        let canonical = MatrixFormat::Canonical(self.identity.canonical_format).encode_code()?;
         header[CANONICAL_FORMAT_RANGE].copy_from_slice(&canonical.to_le_bytes());
         header[FINGERPRINT_RANGE].copy_from_slice(&self.identity.source_fingerprint);
         header[EXPECTED_TOTAL_RANGE].copy_from_slice(&self.expected_total_bytes.to_le_bytes());
         let mut offset = LAYER_FORMATS_START;
         for formats in &self.identity.layer_formats {
             header[offset..offset + 2]
-                .copy_from_slice(&formats.gate_up.encode_code().to_le_bytes());
+                .copy_from_slice(&formats.gate_up.encode_code()?.to_le_bytes());
             header[offset + 2..offset + 4]
-                .copy_from_slice(&formats.down.encode_code().to_le_bytes());
+                .copy_from_slice(&formats.down.encode_code()?.to_le_bytes());
             offset += LAYER_FORMAT_ENTRY_BYTES;
         }
         Ok(header)

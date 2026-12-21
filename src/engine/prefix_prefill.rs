@@ -189,25 +189,7 @@ impl Qwen4Engine {
                         )));
                     }
                     if self.draft.is_some() {
-                        let Self {
-                            context,
-                            stream,
-                            model,
-                            draft,
-                            ..
-                        } = self;
-                        let draft = draft.as_mut().ok_or_else(|| {
-                            EngineError::Backend("dflash2 draft is not loaded".to_string())
-                        })?;
-                        super::speculative::append_taps(
-                            context,
-                            stream,
-                            model,
-                            draft,
-                            active_slot,
-                            chunk_len,
-                            chunk_start,
-                        )?;
+                        self.append_taps(active_slot, chunk_len, chunk_start)?;
                     }
                     if snapshot_boundary == Some(chunk_end) {
                         let kv_tokens = &state.active[index].kv_tokens;

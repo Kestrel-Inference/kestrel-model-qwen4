@@ -8,7 +8,7 @@ use kestrel_weights::{GgufQuantType, WeightReader};
 
 use crate::qwen4::{Qwen4LoadOptions, Qwen4TextConfig, Qwen4WeightQuant};
 
-use super::super::weights::prepared_matrix_bytes;
+use super::super::weights_helpers::prepared_matrix_bytes;
 use super::super::{
     estimate_qwen4_weight_breakdown, estimate_qwen4_weight_bytes, full_attention_layer_count,
 };

@@ -4,6 +4,7 @@
 //! interpolation matching the upstream `fast_pos_embed_interpolate` layout.
 
 use kestrel_weights::{WeightReader, decode_to_f32};
+use num_traits::ToPrimitive;
 
 use crate::ModelError;
 
@@ -116,9 +117,14 @@ pub fn interpolate_pos_embed_f32(
         ModelError::Backend("failed to allocate vision pos_embed output".to_string())
     })?;
 
-    let emit = |hi: f32, wi: f32, out: &mut Vec<f32>| {
-        let hf = (hi.floor() as usize).min(side - 1);
-        let wf = (wi.floor() as usize).min(side - 1);
+    let index = |value: f32| {
+        value.to_usize().map(|n| n.min(side - 1)).ok_or_else(|| {
+            ModelError::InvalidInput("invalid vision interpolation coordinate".to_string())
+        })
+    };
+    let emit = |hi: f32, wi: f32, out: &mut Vec<f32>| -> Result<(), ModelError> {
+        let hf = index(hi)?;
+        let wf = index(wi)?;
         let hc = (hf + 1).min(side - 1);
         let wc = (wf + 1).min(side - 1);
         let dh = hi - (hf as f32);
@@ -135,6 +141,7 @@ pub fn interpolate_pos_embed_f32(
         for k in 0..hidden {
             out.push(w00 * r00[k] + w01 * r01[k] + w10 * r10[k] + w11 * r11[k]);
         }
+        Ok(())
     };
 
     for &(gh, gw) in grid_hw {
@@ -152,7 +159,7 @@ pub fn interpolate_pos_embed_f32(
                         for mw in 0..merge_size {
                             let y = bh * merge_size + mh;
                             let x = bw * merge_size + mw;
-                            emit(h_idxs[y], w_idxs[x], &mut out);
+                            emit(h_idxs[y], w_idxs[x], &mut out)?;
                         }
                     }
                 }
@@ -160,7 +167,7 @@ pub fn interpolate_pos_embed_f32(
         } else {
             for &hi in &h_idxs {
                 for &wi in &w_idxs {
-                    emit(hi, wi, &mut out);
+                    emit(hi, wi, &mut out)?;
                 }
             }
         }

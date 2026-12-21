@@ -4,6 +4,7 @@ mod backing;
 mod config;
 pub(crate) use backing::BackingBudget;
 mod decode_graph;
+mod draft;
 #[allow(
     clippy::module_inception,
     reason = "The public module groups a private implementation and its adapters"
@@ -16,7 +17,6 @@ mod placement;
 mod prefill;
 mod prefix;
 mod prefix_prefill;
-mod prefix_spec;
 mod prefix_state;
 mod speculative;
 

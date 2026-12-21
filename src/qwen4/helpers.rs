@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::ModelError;
+use num_traits::ToPrimitive;
 
 use super::model::Qwen4ForwardInput;
 
@@ -31,6 +32,22 @@ pub(super) fn rotary_cache_values(
             "max_context must be positive, got 0".to_string(),
         ));
     }
+    build_rotary_rows(max_context, rotary_dim, rope_theta, |token, _| token as f64)
+}
+
+pub(super) fn attention_scale(head_dim: usize) -> Result<f32, ModelError> {
+    (1.0 / (head_dim as f64).sqrt())
+        .to_f32()
+        .filter(|value| value.is_finite())
+        .ok_or_else(|| ModelError::Config("head_dim must be positive".into()))
+}
+
+pub(super) fn build_rotary_rows(
+    count: usize,
+    rotary_dim: usize,
+    rope_theta: f64,
+    position: impl Fn(usize, usize) -> f64,
+) -> Result<Vec<f32>, ModelError> {
     if rotary_dim == 0 || !rotary_dim.is_multiple_of(2) {
         return Err(ModelError::Config(format!(
             "rotary_dim {rotary_dim} must be a positive even integer"
@@ -42,7 +59,7 @@ pub(super) fn rotary_cache_values(
         ));
     }
     let half = rotary_dim / 2;
-    let total = max_context.checked_mul(rotary_dim).ok_or_else(|| {
+    let total = count.checked_mul(rotary_dim).ok_or_else(|| {
         ModelError::Backend("rotary cache element count overflows usize".to_string())
     })?;
     let mut values = Vec::new();
@@ -58,15 +75,21 @@ pub(super) fn rotary_cache_values(
         let exponent = -2.0 * index as f64 / rotary_dim as f64;
         inv_freq.push(rope_theta.powf(exponent));
     }
-    let inv_freq = inv_freq;
-    for position in 0..max_context {
-        let start = position * rotary_dim;
-        let row = &mut values[start..start + rotary_dim];
-        let position_f64 = position as f64;
+    for (token, row) in values.chunks_exact_mut(rotary_dim).enumerate() {
         for (index, &frequency) in inv_freq.iter().enumerate() {
-            let angle = position_f64 * frequency;
-            row[index] = angle.cos() as f32;
-            row[half + index] = angle.sin() as f32;
+            let angle = position(token, index) * frequency;
+            if !angle.is_finite() {
+                return Err(ModelError::Config(
+                    "rotary angle exceeds finite range".into(),
+                ));
+            }
+            let (sin, cos) = angle.sin_cos();
+            row[index] = cos
+                .to_f32()
+                .ok_or_else(|| ModelError::Backend("invalid rotary cosine".into()))?;
+            row[half + index] = sin
+                .to_f32()
+                .ok_or_else(|| ModelError::Backend("invalid rotary sine".into()))?;
         }
     }
     Ok(values)

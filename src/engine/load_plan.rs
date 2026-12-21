@@ -3,7 +3,7 @@
 use super::config::Qwen4EngineConfig;
 use super::placement::Placement;
 use crate::qwen4::{
-    DFlash2Config, Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4OffloadConfig, Qwen4TextConfig,
+    DraftPlan, Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4OffloadConfig, Qwen4TextConfig,
     Qwen4WeightBreakdown, estimate_qwen4_weight_breakdown, full_attention_layer_count,
 };
 use kestrel_engine::EngineError;
@@ -24,7 +24,7 @@ impl LoadPlan {
         config: &Qwen4EngineConfig,
         model_config: &Qwen4TextConfig,
         reader: &WeightReader,
-        draft: Option<&DFlash2Config>,
+        draft: Option<&DraftPlan>,
     ) -> Result<Self, EngineError> {
         let required_kv_blocks = config
             .max_context

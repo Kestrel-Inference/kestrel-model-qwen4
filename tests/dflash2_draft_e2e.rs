@@ -11,7 +11,7 @@ use kestrel_dflash2::{
     AttentionWeights, ConvWeights, DraftBlockInput, DraftConfig, DraftContextInput, DraftModel,
     DraftWeights, LayerWeights, MlpWeights, SamplingParams, SelectorInput,
 };
-use kestrel_model_qwen4::{DFlash2Draft, DFlash2LoadOptions, Qwen4Taps, Qwen4WeightQuant};
+use kestrel_model_qwen4::{DraftDenseQuant, DraftLoadOptions, DraftRuntime, DraftTaps};
 use kestrel_weights::{WeightReader, decode_to_f32, encode_f32_values};
 #[allow(
     dead_code,
@@ -391,7 +391,7 @@ fn run_scenario(plugin_path: &Path, context_len: usize) {
     run_scenario_with_options(
         plugin_path,
         context_len,
-        DFlash2LoadOptions::new(Qwen4WeightQuant::Dense),
+        DraftLoadOptions::new(DraftDenseQuant::Native),
         true,
         2e-3,
     );
@@ -400,7 +400,7 @@ fn run_scenario(plugin_path: &Path, context_len: usize) {
 fn run_scenario_with_options(
     plugin_path: &Path,
     context_len: usize,
-    options: DFlash2LoadOptions,
+    options: DraftLoadOptions,
     exact_reference: bool,
     hidden_tolerance: f32,
 ) {
@@ -417,7 +417,7 @@ fn run_scenario_with_options(
     let plugin = Plugin::load(plugin_path).expect("load reference plugin");
     let context = plugin.open_context(0).expect("open context");
     let stream = context.create_stream().expect("create stream");
-    let mut draft = DFlash2Draft::load_with_options(
+    let mut draft = DraftRuntime::load_with_options(
         &context,
         &stream,
         config.clone(),
@@ -428,7 +428,10 @@ fn run_scenario_with_options(
         options,
     )
     .expect("load backend draft");
-    assert_eq!(draft.tap_layers().expect("tap layers"), vec![2, 4]);
+    assert_eq!(
+        kestrel_model_qwen4::draft_tap_layers(draft.config()).expect("tap layers"),
+        vec![2, 4]
+    );
     assert!(draft.ring_size() >= SLIDING_WINDOW + BLOCK_SIZE);
 
     let embed_values = values(VOCAB * HIDDEN, 11);
@@ -450,7 +453,7 @@ fn run_scenario_with_options(
     }
     let tap_buffer = upload_f32(&context, &stream, &gpu_taps);
     let layers = Vec::new();
-    let taps_view = Qwen4Taps {
+    let taps_view = DraftTaps {
         buffer: &tap_buffer,
         dtype: KESTREL_DTYPE_F32,
         num_taps,
@@ -621,7 +624,7 @@ fn dflash2_default_w8_draft_matches_reference_within_tolerance() {
         run_scenario_with_options(
             &plugin_path,
             context_len,
-            DFlash2LoadOptions::default(),
+            DraftLoadOptions::default(),
             false,
             2.5e-2,
         );
@@ -650,7 +653,7 @@ fn dflash2_prefix_slots_and_copy_slot() {
     let plugin = Plugin::load(&plugin_path).expect("load reference plugin");
     let context = plugin.open_context(0).expect("open context");
     let stream = context.create_stream().expect("create stream");
-    let mut draft = DFlash2Draft::load_with_prefix_slots(
+    let mut draft = DraftRuntime::load_with_prefix_slots(
         &context,
         &stream,
         config.clone(),
@@ -688,7 +691,7 @@ fn dflash2_prefix_slots_and_copy_slot() {
     }
     let tap_buffer = upload_f32(&context, &stream, &gpu_taps);
     let layers = Vec::new();
-    let taps_view = Qwen4Taps {
+    let taps_view = DraftTaps {
         buffer: &tap_buffer,
         dtype: KESTREL_DTYPE_F32,
         num_taps,

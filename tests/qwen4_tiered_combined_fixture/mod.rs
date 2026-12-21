@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use kestrel_backend_abi::KESTREL_DTYPE_F32;
-use kestrel_model_qwen4::{DFlash2Config, Qwen4TextConfig};
+use kestrel_model_qwen4::{DraftConfig, Qwen4TextConfig};
 use kestrel_weights::encode_f32_values;
 use serde_json::Value;
 
@@ -16,7 +16,7 @@ fn draft_values(len: usize, seed: usize) -> Vec<f32> {
         .collect()
 }
 
-pub(crate) fn write_draft_fixture(dir: &Path, target: &Qwen4TextConfig) -> DFlash2Config {
+pub(crate) fn write_draft_fixture(dir: &Path, target: &Qwen4TextConfig) -> DraftConfig {
     std::fs::create_dir_all(dir).expect("create draft fixture dir");
     let target_layer_ids = if target.num_hidden_layers > 7 {
         vec![2, 5]
@@ -25,7 +25,7 @@ pub(crate) fn write_draft_fixture(dir: &Path, target: &Qwen4TextConfig) -> DFlas
     } else {
         vec![0]
     };
-    let config = DFlash2Config {
+    let config = DraftConfig {
         hidden_size: target.hidden_size,
         vocab_size: target.vocab_size,
         num_hidden_layers: 1,

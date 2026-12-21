@@ -13,7 +13,7 @@ use super::engine::Qwen4Engine;
 use super::generate::{build_block_table_into, fill_state_slots_u32};
 pub(super) use super::prefix_state::{
     PrefixPrefillTask, PrefixSequenceState, discard_prefix_runtime, publish_prefix_sequence,
-    snapshot_sequence_boundary, validate_prefix_state_config,
+    validate_prefix_state_config,
 };
 use kestrel_engine::batch::{
     ActiveSequence, BatchState, assemble_outputs, checked_u32, checked_u64, kv_error, prompt_to_i32,
@@ -58,41 +58,6 @@ impl Qwen4Engine {
             let _ = cache.detach_evicted_units(pool);
             let _ = cache.sync_evictions(pool);
         }
-    }
-
-    pub(super) fn snapshot_prefix_boundary(
-        &mut self,
-        active_slot: usize,
-        boundary_tokens: usize,
-        kv_tokens: &[i32],
-    ) -> Result<(), EngineError> {
-        let Self {
-            context,
-            stream,
-            model,
-            draft,
-            pool,
-            prefix_cache,
-            prefix_sequences,
-            ..
-        } = self;
-        let cache = prefix_cache
-            .as_mut()
-            .ok_or_else(|| EngineError::Backend("prefix cache is not initialized".to_string()))?;
-        let block_size = pool.block_size();
-        snapshot_sequence_boundary(
-            context,
-            stream,
-            model,
-            draft.as_mut(),
-            block_size,
-            cache,
-            pool,
-            prefix_sequences,
-            active_slot,
-            boundary_tokens,
-            kv_tokens,
-        )
     }
 
     pub(super) fn publish_prefix_sequence(
@@ -160,7 +125,7 @@ impl Qwen4Engine {
             )
             .and_then(|()| {
                 if self.draft.is_some() {
-                    self.run_prefix_speculative_decode(
+                    self.run_speculative_decode(
                         &mut state,
                         &mut active_slots,
                         &mut sample_scratch,
@@ -295,7 +260,7 @@ impl Qwen4Engine {
                                 src_slot as usize,
                                 state_slot,
                             )
-                            .map_err(EngineError::Model)?;
+                            .map_err(super::draft::runtime_error)?;
                         let context_end = draft.context_end(state_slot);
                         if context_end != Some(matched_len) {
                             return Err(EngineError::Backend(format!(
@@ -338,7 +303,7 @@ impl Qwen4Engine {
                 && let Err(error) = draft.reset_slot(state_slot)
             {
                 self.pool.free_sequence(seq_id);
-                return Err(EngineError::Model(error));
+                return Err(super::draft::runtime_error(error));
             }
         }
         let suffix_len = match prompt_len.checked_sub(matched_tokens) {

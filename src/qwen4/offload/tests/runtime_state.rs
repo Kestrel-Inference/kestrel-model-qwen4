@@ -2,6 +2,7 @@
 
 use super::super::install::LayerResident;
 use super::{max_abs_diff, qwen4_mini_model_dir, qwen4_ref_plugin_path, run_prefill};
+use crate::qwen4::Qwen4LoadConfig;
 use crate::qwen4::{
     Qwen4KvTierConfig, Qwen4LoadOptions, Qwen4Model, Qwen4OffloadConfig, Qwen4TextConfig,
     Qwen4WeightQuant, tier_workspace_bytes,
@@ -24,23 +25,25 @@ fn mini_rebalances_actual_pool_and_replays_prefill() {
     };
     let prompt = [1, 100, 200, 300];
     let combined = tier_workspace_bytes(&config, 4, prompt.len()).unwrap();
-    let mut model = Qwen4Model::load_with_prefix_slots_offload_and_kv_tier(
+    let mut model = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &reader,
-        kestrel_backend_abi::KESTREL_DTYPE_F32,
-        1024,
-        16,
-        64,
-        1,
-        0,
-        options,
-        Some(Qwen4OffloadConfig {
-            vram_cache_bytes: 0,
-            store_dir: None,
-        }),
-        Some(Qwen4KvTierConfig::default()),
+        Qwen4LoadConfig {
+            compute_dtype: kestrel_backend_abi::KESTREL_DTYPE_F32,
+            max_context: 1024,
+            block_size: 16,
+            num_kv_blocks: 64,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options,
+            offload: Some(Qwen4OffloadConfig {
+                vram_cache_bytes: 0,
+                store_dir: None,
+            }),
+            kv_tier: Some(Qwen4KvTierConfig::default()),
+        },
     )
     .unwrap();
     model.share_staging_budget(combined, combined);

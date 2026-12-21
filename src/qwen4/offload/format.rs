@@ -78,16 +78,25 @@ impl MatrixFormat {
         }
     }
 
-    pub(crate) fn encode_code(self) -> u16 {
-        match self {
+    pub(crate) fn encode_code(self) -> Result<u16, ModelError> {
+        Ok(match self {
             Self::Canonical(QuantFormat::W4Group32) => CODE_W4_GROUP32,
             Self::Canonical(QuantFormat::W8PerChannel) => CODE_W8_PER_CHANNEL,
             Self::Nvfp4 => CODE_NVFP4,
             Self::Native(NativeQuantFormat::Gguf(quant)) => {
-                CODE_GGUF_BASE + quant.ggml_type() as u16
+                let id = quant.ggml_type();
+                u16::try_from(id)
+                    .ok()
+                    .and_then(|id| CODE_GGUF_BASE.checked_add(id))
+                    .filter(|&code| code < CODE_MX_BASE)
+                    .ok_or_else(|| {
+                        ModelError::Unsupported(format!(
+                            "GGML type {id} exceeds the expert pack code range"
+                        ))
+                    })?
             }
             Self::Native(NativeQuantFormat::Mx(format)) => CODE_MX_BASE + mx_format_code(format),
-        }
+        })
     }
 
     pub(crate) fn decode_code(code: u16) -> Result<Self, ModelError> {
@@ -286,7 +295,7 @@ mod tests {
             formats.push(MatrixFormat::Native(NativeQuantFormat::Mx(mx)));
         }
         for format in formats {
-            let code = format.encode_code();
+            let code = format.encode_code().expect("encode");
             assert_eq!(MatrixFormat::decode_code(code).expect("decode"), format);
         }
         for code in [0, 4, 999, CODE_GGUF_BASE, 1999, CODE_MX_BASE + 9, u16::MAX] {

@@ -4,6 +4,7 @@
 //! logits from a quantized checkpoint must match a dense F32 checkpoint built
 //! from the exact dequantized source values.
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
@@ -527,18 +528,22 @@ fn run_prefill_with_offload(
         dense: Qwen4WeightQuant::Dense,
         experts: Qwen4WeightQuant::Dense,
     };
-    let mut model = Qwen4Model::load_with_options_and_offload(
+    let mut model = Qwen4Model::load(
         ctx,
         stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        1,
-        options,
-        offload,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options,
+            offload,
+            kv_tier: None,
+        },
     )?;
     prefill_model(ctx, stream, &mut model)
 }

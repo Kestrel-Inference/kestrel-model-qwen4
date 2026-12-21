@@ -4,7 +4,7 @@
 
 use super::super::config::{Qwen4LayerKind, Qwen4TextConfig};
 use super::super::state::SlotStateLayout;
-use super::weights::{checked_add, to_u64};
+use super::weights_helpers::{checked_add, to_u64};
 use crate::ModelError;
 use crate::validate::compute_elem_size;
 

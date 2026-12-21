@@ -6,6 +6,19 @@ use super::{
     ParsedToolCall, Qwen4StreamDetector, decode_value, detect_and_parse, parse_calls, schema_type,
 };
 
+#[test]
+fn integer_arguments_do_not_saturate_at_the_signed_boundary() {
+    let integer = json!({"type": "integer"});
+    let parse = |raw| decode_value(raw, Some(&integer));
+    assert_eq!(parse("-9223372036854775808.0"), json!(i64::MIN));
+    assert_eq!(
+        parse("9223372036854775808.0"),
+        json!("9223372036854775808.0")
+    );
+    assert_eq!(parse("9223372036854775808"), json!(1_u64 << 63));
+    assert_eq!(parse("1.5"), json!("1.5"));
+}
+
 fn argument<'a>(call: &'a ParsedToolCall, key: &str) -> Option<&'a Value> {
     call.arguments
         .iter()

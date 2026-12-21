@@ -1,80 +1,8 @@
 // SPDX-License-Identifier: Apache-2.0
 
-use super::{
-    build_mrope_3d_positions, build_mrope_cache_values, mrope_axis_for, validate_mrope_section,
-};
+use super::{build_mrope_cache_values, mrope_axis_for, validate_mrope_section};
 use crate::ModelError;
-
-#[test]
-fn mrope_pure_text_identity_and_delta_zero() {
-    let (pos, delta) = build_mrope_3d_positions(5, &[]);
-    assert_eq!(
-        pos,
-        vec![[0, 0, 0], [1, 1, 1], [2, 2, 2], [3, 3, 3], [4, 4, 4]]
-    );
-    assert_eq!(delta, 0);
-    assert_eq!(build_mrope_3d_positions(0, &[]), (Vec::new(), 0));
-}
-
-#[test]
-fn mrope_single_image_2x2_matches_upstream() {
-    let (pos, delta) = build_mrope_3d_positions(10, &[(3, [1, 2, 2])]);
-    assert_eq!(
-        pos,
-        vec![
-            [0, 0, 0],
-            [1, 1, 1],
-            [2, 2, 2],
-            [3, 3, 3],
-            [3, 3, 4],
-            [3, 4, 3],
-            [3, 4, 4],
-            [5, 5, 5],
-            [6, 6, 6],
-            [7, 7, 7],
-        ]
-    );
-    assert_eq!(delta, -2);
-}
-
-#[test]
-fn mrope_multi_image_unsorted_spans_match_upstream() {
-    let (pos, delta) = build_mrope_3d_positions(16, &[(10, [1, 2, 2]), (2, [1, 2, 3])]);
-    assert_eq!(pos.len(), 16);
-    assert_eq!(pos[0], [0, 0, 0]);
-    assert_eq!(pos[1], [1, 1, 1]);
-    assert_eq!(pos[2], [2, 2, 2]);
-    assert_eq!(pos[4], [2, 2, 4]);
-    assert_eq!(pos[7], [2, 3, 4]);
-    assert_eq!(pos[8], [5, 5, 5]);
-    assert_eq!(pos[9], [6, 6, 6]);
-    assert_eq!(pos[10], [7, 7, 7]);
-    assert_eq!(pos[13], [7, 8, 8]);
-    assert_eq!(pos[14], [9, 9, 9]);
-    assert_eq!(pos[15], [10, 10, 10]);
-    assert_eq!(delta, 11 - 16);
-}
-
-#[test]
-fn mrope_multi_frame_video_grid_matches_upstream() {
-    let (pos, delta) = build_mrope_3d_positions(16, &[(2, [3, 2, 2])]);
-    assert_eq!(pos[2], [2, 2, 2]);
-    assert_eq!(pos[5], [2, 3, 3]);
-    assert_eq!(pos[6], [3, 2, 2]);
-    assert_eq!(pos[10], [4, 2, 2]);
-    assert_eq!(pos[13], [4, 3, 3]);
-    assert_eq!(pos[14], [5, 5, 5]);
-    assert_eq!(pos[15], [6, 6, 6]);
-    assert_eq!(delta, 7 - 16);
-}
-
-#[test]
-fn mrope_matches_kestrel_vision_reference_function() {
-    let spans = [(2, [1, 2, 2]), (12, [1, 3, 2])];
-    let ours = build_mrope_3d_positions(20, &spans);
-    let theirs = kestrel_vision::build_mrope_3d_positions(20, &spans);
-    assert_eq!(ours, theirs);
-}
+use kestrel_vision::build_mrope_3d_positions;
 
 #[test]
 fn interleaved_axis_assignment_matches_qwen4_section() {

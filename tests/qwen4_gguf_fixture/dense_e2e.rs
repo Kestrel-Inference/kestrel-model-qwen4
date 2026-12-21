@@ -3,6 +3,7 @@
 //! Native dense-weight GGUF validation: synthetic fixture/planner checks
 //! (non-ignored) and mini-model logits vs decoded-direct reference (ignored).
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::fs;
 use std::path::Path;
 
@@ -357,17 +358,22 @@ fn load_with_options(
     options: Qwen4LoadOptions,
 ) -> Qwen4Model {
     let reader = WeightReader::open(dir).expect("open fixture directory");
-    Qwen4Model::load_with_options(
+    Qwen4Model::load(
         ctx,
         stream,
         config,
         &reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        options,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options,
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load Qwen4 model")
 }

@@ -4,6 +4,7 @@
 //! checkpoint: canonical W8 dense + W4 expert storage, gathered host PLE table,
 //! and `ple_forward_embedded`.
 
+use kestrel_model_qwen4::Qwen4LoadConfig;
 use std::path::{Path, PathBuf};
 
 use kestrel_backend::{Context, Plugin, Stream};
@@ -135,17 +136,22 @@ fn load_model(
     options: Qwen4LoadOptions,
 ) -> Qwen4Model {
     let config = Qwen4TextConfig::from_file(&path.join("config.json")).expect("config");
-    Qwen4Model::load_with_options(
+    Qwen4Model::load(
         ctx,
         stream,
         config,
         reader,
-        KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        STATE_SLOTS,
-        options,
+        Qwen4LoadConfig {
+            compute_dtype: KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: STATE_SLOTS,
+            prefix_state_slots: 0,
+            options,
+            offload: None,
+            kv_tier: None,
+        },
     )
     .expect("load quantized Qwen4Model")
 }

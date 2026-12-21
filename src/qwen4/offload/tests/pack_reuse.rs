@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: Apache-2.0
 
+use crate::qwen4::Qwen4LoadConfig;
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -344,19 +345,22 @@ fn qwen4_mini_offload_pack_reuse_matches_first_load_and_skips_rewrite() {
     };
     let pack_path: PathBuf = temp.path.join(PACK_FILE_NAME);
 
-    let mut first = Qwen4Model::load_with_prefix_slots_and_offload(
+    let mut first = Qwen4Model::load(
         &ctx,
         &stream,
         config.clone(),
         &reader,
-        kestrel_backend_abi::KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        1,
-        0,
-        options,
-        Some(offload.clone()),
+        Qwen4LoadConfig {
+            compute_dtype: kestrel_backend_abi::KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options,
+            offload: Some(offload.clone()),
+            kv_tier: None,
+        },
     )
     .expect("load first offload model");
     assert!(!first.expert_store_reused());
@@ -387,19 +391,22 @@ fn qwen4_mini_offload_pack_reuse_matches_first_load_and_skips_rewrite() {
         "source fingerprint must be persisted in the header"
     );
 
-    let mut second = Qwen4Model::load_with_prefix_slots_and_offload(
+    let mut second = Qwen4Model::load(
         &ctx,
         &stream,
         config,
         &reader,
-        kestrel_backend_abi::KESTREL_DTYPE_F32,
-        MAX_CONTEXT,
-        BLOCK_SIZE,
-        NUM_KV_BLOCKS,
-        1,
-        0,
-        options,
-        Some(offload),
+        Qwen4LoadConfig {
+            compute_dtype: kestrel_backend_abi::KESTREL_DTYPE_F32,
+            max_context: MAX_CONTEXT,
+            block_size: BLOCK_SIZE,
+            num_kv_blocks: NUM_KV_BLOCKS,
+            active_state_slots: 1,
+            prefix_state_slots: 0,
+            options,
+            offload: Some(offload),
+            kv_tier: None,
+        },
     )
     .expect("load reused offload model");
     assert!(
